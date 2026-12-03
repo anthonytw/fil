@@ -29,6 +29,8 @@ tracing = "0.1"
 # own hybrid needs aws-lc-rs. `hazmat` exposes encapsulation with caller-supplied randomness, fed
 # from ring's system RNG; `zeroize` wipes the decapsulation key when dropped.
 ml-kem = { version = "0.3.4", default-features = false, features = ["hazmat", "zeroize"] }
+# Wipes the seed, the randomness and the ML-KEM secret (auth::kx); already in the tree through ml-kem.
+zeroize = "1"
 
 [features]
 # Hooks for tests of the listener. Not for daemon code: only the test targets enable it.

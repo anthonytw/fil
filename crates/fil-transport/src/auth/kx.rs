@@ -19,13 +19,14 @@
 
 use ml_kem::array::Array;
 use ml_kem::kem::Decapsulate;
-use ml_kem::{DecapsulationKey, EncapsulationKey, KeyExport, MlKem768};
+use ml_kem::{B32, DecapsulationKey, EncapsulationKey, KeyExport, MlKem768, Seed};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::crypto::ring as ring_provider;
 use rustls::crypto::{
     ActiveKeyExchange, CompletedKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup,
 };
 use rustls::{Error, NamedGroup, PeerMisbehaved, ProtocolVersion};
+use zeroize::Zeroizing;
 
 /// The ML-KEM-768 encapsulation key's length: the post-quantum half of a client share.
 const MLKEM768_ENCAP_LEN: usize = 1184;
@@ -52,13 +53,11 @@ fn invalid_share() -> Error {
     Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare)
 }
 
-/// Fills `N` bytes from the system RNG, the one rustls's `ring` provider uses.
-fn random<const N: usize>() -> Result<[u8; N], Error> {
-    let mut out = [0u8; N];
+/// Fills `out` from the system RNG, the one rustls's `ring` provider uses.
+fn fill_random(out: &mut [u8]) -> Result<(), Error> {
     SystemRandom::new()
-        .fill(&mut out)
-        .map_err(|_| Error::FailedToGetRandomBytes)?;
-    Ok(out)
+        .fill(out)
+        .map_err(|_| Error::FailedToGetRandomBytes)
 }
 
 /// The X25519 group, which `ring_provider::ALL_KX_GROUPS` lists first.
@@ -73,9 +72,12 @@ impl SupportedKxGroup for Hybrid {
     /// The client side: a fresh ML-KEM-768 key pair and a fresh X25519 key pair.
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
         let classical = x25519().start()?;
-        let mut seed = random::<64>()?;
-        let decap = DecapsulationKey::<MlKem768>::from_seed(Array::from(seed));
-        seed.fill(0);
+        // The seed, the randomness and the ML-KEM secret are wiped when dropped (`Zeroizing`),
+        // as the decapsulation key is (ml-kem's `zeroize`). Best effort: a copy moved into
+        // ml-kem by value, or left in a register, is out of reach.
+        let mut seed = Zeroizing::new(Seed::default());
+        fill_random(&mut seed)?;
+        let decap = DecapsulationKey::<MlKem768>::from_seed(*seed);
         let mut pub_key = Vec::with_capacity(MLKEM768_ENCAP_LEN + X25519_LEN);
         pub_key.extend_from_slice(&decap.encapsulation_key().to_bytes());
         pub_key.extend_from_slice(classical.pub_key());
@@ -98,9 +100,10 @@ impl SupportedKxGroup for Hybrid {
         let encap = EncapsulationKey::<MlKem768>::new(&encap_bytes).map_err(|_| invalid_share())?;
         let classical = x25519().start_and_complete(classical_share)?;
 
-        let mut m = random::<32>()?;
-        let (ciphertext, pq_secret) = encap.encapsulate_deterministic(&Array::from(m));
-        m.fill(0);
+        let mut m = Zeroizing::new(B32::default());
+        fill_random(&mut m)?;
+        let (ciphertext, pq_secret) = encap.encapsulate_deterministic(&m);
+        let pq_secret = Zeroizing::new(pq_secret);
 
         let mut pub_key = Vec::with_capacity(MLKEM768_CIPHERTEXT_LEN + X25519_LEN);
         pub_key.extend_from_slice(&ciphertext);
@@ -137,7 +140,7 @@ impl ActiveKeyExchange for ActiveHybrid {
         let ciphertext = Array::try_from(pq_share).map_err(|_| invalid_share())?;
         // Decapsulation cannot fail: a bad ciphertext yields an unrelated secret (implicit
         // rejection), and the handshake then fails at Finished.
-        let pq_secret = self.decap.decapsulate(&ciphertext);
+        let pq_secret = Zeroizing::new(self.decap.decapsulate(&ciphertext));
         let classical = self.classical.complete(classical_share)?;
         Ok(combine(&pq_secret, classical.secret_bytes()))
     }

@@ -60,7 +60,11 @@ async fn a_client_connects_over_real_udp_through_a_retry() {
         client.recv().await.unwrap().1,
         Bytes::from_static(b"file\n")
     );
-    assert_eq!(listener.stats().retried, 1);
+    // One Retry per Initial packet of the client's first flight: the post-quantum key share
+    // (auth::kx) makes the ClientHello span two packets, each unvalidated, and the client
+    // follows the first Retry and ignores the second.
+    let retried = listener.stats().retried;
+    assert!((1..=2).contains(&retried), "retried {retried} times");
     // Closing the client ends the daemon's link.
     client.close();
     let mut st = daemon.status();

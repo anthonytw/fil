@@ -59,6 +59,7 @@ default-filter = """
     or binary_id(fil-forward) or binary_id(fil-shell)
     or binary_id(fil-shell::example/dropin) or binary_id(fil-shell::example/pi_e2e)
     or binary_id(fil-transport::quic_udp) or binary_id(fil-transport::channel_churn)
+    or binary_id(fil-transport::kx_interop)
     or binary_id(fil-forward::forward) or binary_id(fil-forward::limits)
     or binary_id(fil-forward::nobufs) or binary_id(fil-forward::pace)
     or binary_id(fil-forward::wakeups) or binary_id(fil-forward::agent)

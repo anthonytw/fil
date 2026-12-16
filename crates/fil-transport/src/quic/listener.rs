@@ -87,9 +87,11 @@ impl Default for ListenerConfig {
 /// Counts of what the accept loop did, for logs and tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ListenerStats {
-    /// First packets seen from clients.
+    /// First packets seen from clients: one per Initial packet that reaches the accept loop, so
+    /// up to two per attempt since the ClientHello spans two packets (auth::kx).
     pub incoming: u64,
-    /// Answered with a Retry (the address was not validated yet).
+    /// Answered with a Retry (the address was not validated yet): per Initial packet, like
+    /// `incoming`, so up to two per attempt; the client follows the first.
     pub retried: u64,
     /// Refused because the source was over its handshake limit.
     pub refused_source: u64,

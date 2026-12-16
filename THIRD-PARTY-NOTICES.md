@@ -340,7 +340,7 @@ texts below are those.
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | polling | 3.11.0 | Apache-2.0 OR MIT |
 | portable-pty | 0.9.0 | MIT |
 | postcard | 1.1.3 | MIT OR Apache-2.0 |
@@ -364,9 +364,9 @@ texts below are those.
 | rustls-pki-types | 1.15.1 | MIT OR Apache-2.0 |
 | rustls-webpki | 0.103.16 | ISC |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
-| serde | 1.0.229 | MIT OR Apache-2.0 |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 |
+| serde | 1.0.228 | MIT OR Apache-2.0 |
+| serde_core | 1.0.228 | MIT OR Apache-2.0 |
+| serde_derive | 1.0.228 | MIT OR Apache-2.0 |
 | serde_json | 1.0.154 | MIT OR Apache-2.0 |
 | serde_spanned | 1.1.2 | MIT OR Apache-2.0 |
 | serial2 | 0.2.39 | BSD-2-Clause OR Apache-2.0 |
@@ -3587,7 +3587,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-Used by: anyhow 1.0.104, home 0.5.12, itoa 1.0.18, lazy_static 1.5.1, linux-raw-sys 0.12.1, once_cell 1.21.4, pin-project-lite 0.2.17, polling 3.11.0, proc-macro2 1.0.107, quote 1.0.47, rustix-openpty 0.2.0, rustix 1.1.6, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.154, syn 2.0.119, syn 3.0.9, thiserror-impl 1.0.69, thiserror-impl 2.0.21, thiserror 1.0.69, thiserror 2.0.21, unicode-ident 1.0.27, zmij 1.0.23
+Used by: anyhow 1.0.104, home 0.5.12, itoa 1.0.18, lazy_static 1.5.1, linux-raw-sys 0.12.1, once_cell 1.21.4, pin-project-lite 0.2.19, polling 3.11.0, proc-macro2 1.0.107, quote 1.0.47, rustix-openpty 0.2.0, rustix 1.1.6, serde 1.0.228, serde_core 1.0.228, serde_derive 1.0.228, serde_json 1.0.154, syn 2.0.119, syn 3.0.9, thiserror-impl 1.0.69, thiserror-impl 2.0.21, thiserror 1.0.69, thiserror 2.0.21, unicode-ident 1.0.27, zmij 1.0.23
 
 ````text
 Permission is hereby granted, free of charge, to any

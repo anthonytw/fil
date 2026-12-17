@@ -425,7 +425,13 @@ enum ForwardOutcome {
     /// or its rules refuse it), or could not bind its port on the client's machine.
     Gone,
     /// The bind failed (a `-R` on the host; a `-L` or `-D` until the client removes it).
-    Failed(fil_proto::mux::BindFailure),
+    /// `request`: the entry is a management request's (`Origin::Request`), which this command
+    /// may clean up. An add equal to the client's own forward is answered with that entry
+    /// (`Added::Existing`), and that one is never removed from here.
+    Failed {
+        why: fil_proto::mux::BindFailure,
+        request: bool,
+    },
     /// No client is attached: the next one to attach asks.
     NoClient,
     /// Still waiting for the client.
@@ -448,7 +454,10 @@ fn forward_outcome(
         return ForwardOutcome::Gone;
     };
     match (&f.listen, f.consented) {
-        (Some(ListenState::Failed(why)), _) => ForwardOutcome::Failed(*why),
+        (Some(ListenState::Failed(why)), _) => ForwardOutcome::Failed {
+            why: *why,
+            request: f.origin == fil_proto::mux::Origin::Request,
+        },
         // A `-R` listens on the host before the client consents; it counts once it has.
         (Some(ListenState::Listening { .. }), true) => ForwardOutcome::Listening,
         _ if !attached => ForwardOutcome::NoClient,
@@ -549,16 +558,20 @@ async fn forward_and_wait(
                 );
                 return FAILED;
             }
-            ForwardOutcome::Failed(why) => {
-                // Nothing will listen: the entry goes, so it does not linger in `fil ports`.
-                let remove = Request::Forward {
-                    session: session.clone(),
-                    op: ForwardOp::Remove {
-                        kind: Some(spec.kind()),
-                        port: spec.port(),
-                    },
-                };
-                let _ = single_quiet(remove, config).await;
+            ForwardOutcome::Failed { why, request } => {
+                // Nothing will listen: a request's entry goes, so it does not linger in `fil
+                // ports`. Only a request's, and only by a port it names: removal is by port
+                // (the wire has no removal by id), and a `-R 0` names none.
+                if request && spec.port() != 0 {
+                    let remove = Request::Forward {
+                        session: session.clone(),
+                        op: ForwardOp::Remove {
+                            kind: Some(spec.kind()),
+                            port: spec.port(),
+                        },
+                    };
+                    let _ = single_quiet(remove, config).await;
+                }
                 eprintln!(
                     "fil: {flag} was not set up: {}",
                     crate::ports_view::bind_failure_text(why)
@@ -575,7 +588,7 @@ async fn forward_and_wait(
         }
         if tokio::time::Instant::now() >= deadline {
             eprintln!(
-                "fil: {flag} is still waiting for the client on your machine to confirm it; `fil forward --rm {}` removes it",
+                "fil: {flag} is still waiting for the client on your machine to confirm it (it may yet be asked, or a `fil -N` or remote_requests = \"deny\" holds it for the next client); `fil forward --rm {}` removes it",
                 spec.port()
             );
             return FAILED;
@@ -1253,7 +1266,29 @@ mod tests {
             ];
             assert_eq!(
                 forward_outcome(&failed, id),
-                ForwardOutcome::Failed(BindFailure::AddrInUse)
+                ForwardOutcome::Failed {
+                    why: BindFailure::AddrInUse,
+                    request: true
+                }
+            );
+            // An add equal to the client's own forward is answered with that entry: its failure
+            // is said, and the entry is not this command's to remove.
+            let PortsRow::Forward(mut own) = row(
+                7,
+                l,
+                Some(ListenState::Failed(BindFailure::AddrInUse)),
+                true,
+            ) else {
+                unreachable!()
+            };
+            own.origin = Origin::Client;
+            let own = [session(true), PortsRow::Forward(own)];
+            assert_eq!(
+                forward_outcome(&own, id),
+                ForwardOutcome::Failed {
+                    why: BindFailure::AddrInUse,
+                    request: false
+                }
             );
             // Nobody attached to ask.
             let alone = [session(false), row(7, l, None, false)];

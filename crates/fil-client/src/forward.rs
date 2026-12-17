@@ -1479,11 +1479,13 @@ impl<L: Link> Manager<L> {
                 self.refuse(id, &spec, why);
                 self.entries
                     .insert(id, Other::new(spec, origin, State::Refused));
-                // Turned down by this run's own rules: a management request goes, so `fil
-                // forward` hears of it and `fil ports` keeps no entry nobody can confirm. Not
-                // for `Busy` (too many at once is not a "no": the next attach asks), nor for an
-                // entry another client's run added (it waits for that run's take-back).
-                if why != consent::Refusal::Busy {
+                // Past the rule (three refused or unanswered in a row) a management request goes,
+                // as the ones before it did. The other refusals without asking stay for the next
+                // client: `remote_requests = "deny"` is a standing setting of this client, as `-N`
+                // is, not an answer about this forward; `Busy` (too many at once) is not a "no";
+                // and the beyond-loopback refusals are never a request's (the daemon refuses
+                // those first), only another run's entries, which wait for that run's take-back.
+                if why == consent::Refusal::TooMany {
                     self.drop_request(id);
                 }
             }
@@ -1530,6 +1532,7 @@ impl<L: Link> Manager<L> {
                 accepted: false,
             });
             self.note(Note::Cancel { token });
+            self.drop_request(id);
         }
     }
 
@@ -1552,10 +1555,11 @@ impl<L: Link> Manager<L> {
                 id,
                 accepted: false,
             });
-            self.denied();
-            // The user said no, or did not answer in time: a management request goes (only a
-            // `-N`, which cannot ask, leaves it for the next client).
+            // The user said no, or did not answer in time: that counts toward the rule, and a
+            // management request goes. A `-N`, which cannot ask, does neither: the request stays
+            // for the next client, however many come.
             if !keep {
+                self.denied();
                 self.drop_request(id);
             }
             return;
@@ -2326,13 +2330,61 @@ mod tests {
         assert_eq!(refused(&m, from), vec![busy]);
         assert!(removed(&m, from).is_empty(), "busy is not a no");
 
+        // `remote_requests = "deny"` is this client's standing setting: the request stays for
+        // the next client.
         let (mut m, _rx) = manager();
         m.rules = RemoteRequests::Deny;
         let from = stall(&mut m, 1000);
         let denied = ForwardId(7);
         m.other(denied, rspec(8000), Origin::Request);
         assert_eq!(refused(&m, from), vec![denied]);
-        assert_eq!(removed(&m, from), vec![denied]);
+        assert!(removed(&m, from).is_empty());
+    }
+
+    /// Three "no"s in a row trip the rule: the questions still waiting are refused and removed,
+    /// and so is every request after them (each a "no" of this run's, not a standing setting).
+    #[tokio::test]
+    async fn past_the_rule_requests_are_refused_and_removed() {
+        let (mut m, mut rx) = manager();
+        for i in 0..4u32 {
+            m.other(ForwardId(i), rspec(8000 + i as u16), Origin::Request);
+        }
+        let qs = asked(&mut rx);
+        assert_eq!(qs.len(), 4);
+        let from = stall(&mut m, 1000);
+        for (i, q) in qs.iter().take(3).enumerate() {
+            m.answer(ForwardId(i as u32), q.token, false, false);
+        }
+        // The fourth was still asking when the rule tripped.
+        let later = ForwardId(50);
+        m.other(later, rspec(9000), Origin::Request);
+        let gone = removed(&m, from);
+        for id in [
+            ForwardId(0),
+            ForwardId(1),
+            ForwardId(2),
+            ForwardId(3),
+            later,
+        ] {
+            assert!(gone.contains(&id), "{id:?} not removed: {gone:?}");
+        }
+    }
+
+    /// A `-N` refuses every request it cannot ask about, and the refusals do not count toward
+    /// the rule: the fourth, fifth, ... still stay for the next client.
+    #[tokio::test]
+    async fn a_tunnel_keeps_every_request_however_many() {
+        let (mut m, mut rx) = manager();
+        let from = stall(&mut m, 1000);
+        for i in 0..6u32 {
+            let id = ForwardId(i);
+            m.other(id, rspec(8000 + i as u16), Origin::Request);
+            let q = asked(&mut rx).pop().expect("asked");
+            m.answer(id, q.token, false, true);
+        }
+        assert_eq!(refused(&m, from).len(), 6);
+        assert!(removed(&m, from).is_empty(), "{:?}", removed(&m, from));
+        assert_eq!(m.denials, 0);
     }
 
     /// A request the user allows whose port this machine cannot bind is reported as failed,

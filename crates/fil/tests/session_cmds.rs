@@ -233,6 +233,42 @@ impl Drop for Attached {
     }
 }
 
+/// Waits up to `secs` for `cond`.
+fn wait_for(what: &str, secs: u64, cond: impl Fn() -> bool) {
+    let until = std::time::Instant::now() + Duration::from_secs(secs);
+    while !cond() {
+        assert!(
+            std::time::Instant::now() < until,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `fil forward ARGS` inside `session`, started in the background: it waits for the attached
+/// client's answer.
+fn forward_in_background(w: &World, session: &str, args: &[&str]) -> std::process::Child {
+    w.command(ours())
+        .env("FIL_SESSION", session)
+        .arg("forward")
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// The attached client asks about the forward; `key` and Enter answer it, once the question
+/// takes keys (a key typed too soon after it appears is not an answer: `PROMPT_QUIET`).
+fn answer(client: &mut Attached, key: &[u8]) {
+    wait_for("the question on the client", 20, || {
+        client.text().contains("the host asks to forward")
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    client.type_bytes(key);
+    client.type_bytes(b"\r");
+}
+
 /// A port nothing listens on, for a forward that binds it.
 fn free_port() -> u16 {
     std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -244,19 +280,23 @@ fn free_port() -> u16 {
 
 // ---- fil forward -------------------------------------------------------------------------------
 
-/// Inside a session: add, see it in `fil ls` and in `fil ports --json`, remove.
+/// Inside a session: add (the attached client asks, the user says yes, and the command says
+/// it is forwarding), see it in `fil ls` and in `fil ports --json`, remove.
 #[test]
 fn forward_inside_a_session_adds_and_removes() {
     let w = World::new("add");
-    let _client = w.attach(ours(), "probe", "main");
+    let mut client = w.attach(ours(), "probe", "main");
 
     let port = free_port().to_string();
     let spec = format!("{port}:localhost:80");
-    let add = w.inside("main", &["forward", "-L", &spec]);
+    let add = forward_in_background(&w, "main", &["-L", &spec]);
+    answer(&mut client, b"y");
+    let add = Out::of(add.wait_with_output().unwrap());
     assert!(add.ok, "{}", add.stderr);
     assert!(
-        add.stdout
-            .contains(&format!("added -L {port}:localhost:80 to session \"main\"")),
+        add.stdout.contains(&format!(
+            "forwarding -L {port}:localhost:80 in session \"main\" (confirmed on your machine)"
+        )),
         "{}",
         add.stdout
     );
@@ -281,12 +321,13 @@ fn forward_inside_a_session_adds_and_removes() {
     assert_eq!(forwards[0]["origin"], "request", "{v}");
     assert_eq!(forwards[0]["kind"], "local", "{v}");
 
-    // And the text form says it was asked for by a process on the host.
+    // And the text form says it was asked for by a process on the host, and confirmed.
     let text = w.inside("main", &["ports"]);
     assert!(text.ok, "{}", text.stderr);
     assert!(text.stdout.contains("SESSION main"), "{}", text.stdout);
     assert!(
-        text.stdout.contains("asked for by a process"),
+        text.stdout
+            .contains("asked for by a process on the host; you confirmed it"),
         "{}",
         text.stdout
     );
@@ -310,12 +351,55 @@ fn forward_inside_a_session_adds_and_removes() {
     );
 }
 
+/// The user says no: the client removes the entry, and `fil forward` says it was not set up,
+/// with status 1. Nothing is left in the session's table.
+#[test]
+fn a_forward_the_user_turns_down_is_gone_and_said() {
+    let w = World::new("no");
+    let mut client = w.attach(ours(), "probe", "main");
+    let port = free_port().to_string();
+    let add = forward_in_background(&w, "main", &["-L", &format!("{port}:localhost:80")]);
+    answer(&mut client, b"n");
+    let add = Out::of(add.wait_with_output().unwrap());
+    assert_eq!(add.code, Some(1), "{}{}", add.stdout, add.stderr);
+    assert!(add.stderr.contains("was not set up"), "{}", add.stderr);
+    let json = w.inside("main", &["ports", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(
+        v["sessions"][0]["forwards"].as_array().unwrap().len(),
+        0,
+        "{v}"
+    );
+}
+
+/// No client attached: `fil forward` adds the entry and returns at once, saying the next client
+/// to attach asks about it.
+#[test]
+fn with_no_client_attached_a_forward_is_added_for_the_next_one() {
+    let w = World::new("noclient");
+    let client = w.attach(ours(), "probe", "main");
+    assert!(w.laptop(&["detach", "probe", "main"]).ok);
+    drop(client);
+    let add = w.inside("main", &["forward", "-L", &free_port().to_string()]);
+    assert!(add.ok, "{}", add.stderr);
+    assert!(
+        add.stdout
+            .contains("no client is attached, so the next one to attach asks you"),
+        "{}",
+        add.stdout
+    );
+}
+
 /// A `-L` and a `-R` on one port: `--rm PORT` refuses with the ambiguity error that says what to
 /// type, `--rm -L PORT` removes the one, and then `--rm PORT` is unambiguous.
 #[test]
 fn removing_a_port_two_forwards_share_is_ambiguous_until_the_kind_is_named() {
     let w = World::new("ambig");
-    let _client = w.attach(ours(), "probe", "main");
+    let client = w.attach(ours(), "probe", "main");
+    // Detached, so the adds do not wait for an answer (and the -L and the -R, both on this
+    // machine here, do not compete for the port).
+    assert!(w.laptop(&["detach", "probe", "main"]).ok);
+    drop(client);
     let port = free_port();
     let (l, r) = (
         format!("{port}:localhost:80"),
@@ -500,7 +584,10 @@ fn an_in_session_command_reaches_its_session_on_an_older_daemon() {
     let (old, new) = (ours(), ours() + 1);
     w.host("older", old);
     w.host("newer", new);
-    let _client = w.attach(old, "older", "work");
+    let client = w.attach(old, "older", "work");
+    // Detached, so the add does not wait for an answer.
+    assert!(w.laptop(&["detach", "older", "work"]).ok);
+    drop(client);
     // A daemon of the newer revision comes up beside it.
     let ls = Out::of(w.command(new).args(["ls", "newer"]).output().unwrap());
     assert!(ls.ok, "{}", ls.stderr);

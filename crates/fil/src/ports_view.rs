@@ -307,6 +307,11 @@ fn probe_text(p: &fil_proto::msg::Probe) -> String {
     out
 }
 
+/// Why a bind failed, in words (also `fil forward`'s, when it waits).
+pub fn bind_failure_text(b: BindFailure) -> &'static str {
+    bind_failure(b)
+}
+
 fn bind_failure(b: BindFailure) -> &'static str {
     match b {
         BindFailure::AddrInUse => "the port is already in use",

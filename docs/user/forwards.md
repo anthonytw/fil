@@ -58,6 +58,22 @@ fil forward devbox --rm -L 5173   # when a -L and a -R share the port, say which
 
 Inside a session, leave the host out: `fil forward -L 5173` works on this session, which is `$FIL_SESSION`. The attached client **asks you once** before it listens or connects for a forward added this way, since it may have been asked for by a process on the host. `remote_requests` in your config can answer `deny` instead. Some requests are refused **without asking**: a `-L` or `-D` bound beyond loopback, a `-R` bound beyond loopback, and a `-R` to a target beyond loopback. After three requests in a row are refused (answered no, or not answered), every further one in this run is refused without asking. The first few such refusals are still shown on your terminal.
 
+A request you turn down (you answer no, or do not answer within 30 seconds, or it comes after three such in a row) is removed from the session, and so is one whose port is already in use on your machine: `fil ports` does not keep a forward that nobody will confirm. A `fil -N` tunnel, which cannot ask, and `remote_requests = "deny"` refuse requests but leave them for the next client to attach.
+
+Your answer lasts for your client's run: a new attach (running `fil devbox` again, taking the session over or back, or attaching from another machine) asks again about each request, and a request turned down then is removed, even one you allowed before.
+
+Inside a session, `fil forward -L/-R/-D` waits for the answer (up to 40 seconds) and says how it went, so a script or an agent that runs it knows:
+
+| Outcome | Exit status |
+|---|---|
+| confirmed, and listening | 0 |
+| no client attached: the next one to attach asks | 0 |
+| turned down on your machine, or its port is taken there | 1 |
+| the port is taken on the host (`-R`): the entry is removed | 1 |
+| still not answered after 40 seconds (other questions were ahead of it, a `fil -N` or `remote_requests = "deny"` holds the session, or its link is down) | 1 |
+
+From your machine (`fil forward devbox -L 5173`) it does not wait: the question is on the terminal in front of you.
+
 ## `fil ports`
 
 ```sh

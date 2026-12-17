@@ -127,6 +127,8 @@ async fn a_tunnel_refuses_what_the_host_asks_for_without_asking() {
     );
     assert!(connect(port).await.is_none(), "something listens on {port}");
     assert_eq!(server.accepts(), 0);
+    // Nobody could be asked: the entry stays in the session's table for the next client.
+    assert!(fwd.removed().is_empty(), "{:?}", fwd.removed());
 }
 
 /// A fresh attach to a session whose holder is disconnected (a tunnel gone without detaching):

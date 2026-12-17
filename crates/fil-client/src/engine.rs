@@ -2898,7 +2898,7 @@ impl<I: TermInput, O: TermOutput> Core<I, O> {
             Note::Ask(q) if self.cfg.tunnel.is_some() => {
                 // Nobody can answer: "no", as a question nobody answers ends anyway, but now.
                 if let Some(h) = &self.fwd {
-                    h.answer(&q, false);
+                    h.cannot_ask(&q);
                 }
                 let what = if q.agent {
                     "refused a signature that needs confirming (agent = \"confirm\"): -N cannot ask"

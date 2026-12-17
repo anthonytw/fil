@@ -4,6 +4,11 @@ All notable changes to fil. The format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Changed
+
+- **A forward that `fil forward` asked for and the client turned down is removed** from the session: answered no, not answered within 30 seconds, or refused by the client's rules, and also one whose port is already in use on your machine. `fil ports` no longer lists such a forward as "not confirmed at this client yet" with no way to confirm it. A `fil -N` tunnel, which cannot ask, and `remote_requests = "deny"` still leave it for the next client. A new attach asks again about each request, and one turned down then is removed too.
+- **Inside a session, `fil forward -L/-R/-D` waits for the answer** (up to 40 seconds) and says how it went, with exit status 0 when the forward is listening (or no client is attached yet) and 1 when it was turned down, its port is taken, or nobody answered. A `-R` whose port is taken on the host is removed instead of staying in the list. Before, it returned at once with "added", whatever happened next.
+
 ## [1.0.0] - 2026-11-15
 
 1.0 freezes the 1.x wire ([`docs/v1/wire.md`](https://github.com/anthonytw/fil/blob/v1.0.0/docs/v1/wire.md)): every later 1.x release talks to 1.0, in either direction, so this is the last upgrade that needs both ends at once. Install it on your machine and on each host.

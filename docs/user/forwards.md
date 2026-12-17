@@ -79,34 +79,37 @@ From your machine (`fil forward devbox -L 5173`) it does not wait: the question 
 ```sh
 fil ports devbox            # every session on devbox
 fil ports devbox build      # one session
-fil ports                   # inside a session: this one
+fil ports                   # inside a session: every session, this one marked ▶
 fil ports devbox --json     # machine-readable (schema 1)
 ```
 
-It shows, per session, each forward with the process behind it, the connections, traffic and last use, and what else is listening, with the one command that would forward it. A sample:
+It shows one table of every session's forwards, each with the process behind it and, when they were used, its connections, traffic and last use; then what else is listening, with the one command that would forward it. Inside a session, that session's rows are marked `▶` and come first. A sample, run inside `main`:
 
 ```text
-SESSION main on devbox — attached from laptop since 09:12
+$ fil ports devbox
+ fil ports · devbox · 2 sessions
+  ▶  main   attached from laptop since 09:12
+     build  not attached
 
-FORWARDED
-  DIR  LAPTOP                REMOTE               OWNER                    CONNS  ↓ / ↑           LAST
-  -L   localhost:5173 →      localhost:5173       vite (pid 41872, ~/app)  2      14 MB / 220 KB  now
-       http://localhost:5173 · HTTP 200 "Vite + React"
-  -R   localhost:9000 ←      127.0.0.1:9000       your laptop              0      —               10:40
-       1 connection waiting for the link
+ FORWARDS
+     SESSION  KIND  ON YOUR MACHINE          ON THE HOST     STATE        SERVICE
+  ▶  main     -L    localhost:5173      ━━▶  localhost:5173  ● listening  vite (pid 41872, ~/app) · HTTP 200 "Vite + React" · http://localhost:5173 · 2 open · 14 MB↓ 220 KB↑ · now
+  ▶  main     -R    localhost:9000      ◀━━  127.0.0.1:9000  ● listening  1 waiting for the link
+     build    -L    localhost:6379      ━━▶  localhost:6379  ◌ waiting    no client has bound it
 
-LISTENING IN THIS SESSION, NOT FORWARDED
-  8000  0.0.0.0 ⚠      python3 (pid 42110, ~/tmp)  since 10:03  HTTP 200 "Directory listing for /"
-        ⚠ reachable from outside this host, not just through fil  →  fil forward devbox main -L 8000
+ ALSO LISTENING ON THE HOST
+     PORT  ADDRESS    SESSION  PROCESS                     SERVICE
+  ▶  8000  0.0.0.0 ⚠  main     python3 (pid 42110, ~/tmp)  HTTP 200 "Directory listing for /" · ⚠ reachable from the network · since 10:03 · to forward: fil forward devbox main -L 8000
+     5432  127.0.0.1  ·        postgres (pid 1201)         Postgres
 
-AGENT
-  relayed to this client: 1 connection open, 14 requests, last used 10:40
+    + 1 port held by other users (fil ports --json lists them)
 
-OTHER LISTENERS YOU OWN ON THIS HOST
-  5432  127.0.0.1  postgres (pid 1201), not started from a fil session  Postgres
+ AGENT
+  ▶  main  relayed to your machine · 1 open · 14 requests · last used 10:40
 ```
 
-- A **⚠** marks anything bound beyond loopback, and a forward whose target is held by another user's listener. Another user's listeners are shown by port and address only.
+- **STATE:** `● listening`; `◌ waiting` (no client has bound it yet); `? confirm` (the host asked for it and no client has confirmed it yet); `✖` with why it failed (`refused` by policy, `port in use`, `denied`, `no address`). On a terminal they are colored; `NO_COLOR` or a pipe drops the color and keeps the symbols.
+- A **⚠** marks anything bound beyond loopback, and a forward whose target is held by another user's listener. Other users' listeners are a count (`--json` lists their port and address).
 - A forward the host's [server policy](policy.md) refuses says so on its row, with the setting that decided. Refused forwards and a refused agent are listed under `REFUSED BY SERVER POLICY`.
 - An incomplete answer says why (a host without `/proc/net/tcp`, a timeout, the 256-row cap).
 - **Probes.** To label what is listening (TLS, an HTTP `HEAD`, a Postgres or Redis greeting), fil connects to the listeners that are yours and on loopback: the `-L` targets and the ones started in a session, at most 300 ms per port. A probe is a real connection: a web framework runs its handler for a `HEAD`, a one-shot listener is used up, and Postgres logs a line. `--probe` also probes your other listeners; they are often tunnels (`ssh -L`, `kubectl port-forward`), and a probe through one reaches whatever it leads to, so a known forwarder is never probed. `probe = "off"` in [`daemon.toml`](daemon.md) turns probing off altogether.

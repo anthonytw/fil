@@ -377,7 +377,8 @@ pub struct ForwardArgs {
 
 #[derive(Args, Debug)]
 pub struct PortsArgs {
-    /// The host to ask. Left out inside a session: this machine's daemon, for this session
+    /// The host to ask. Left out inside a session: this machine's daemon, every session, this one
+    /// marked (--json: this session only)
     #[arg(value_name = "HOST")]
     pub host: Option<String>,
 
@@ -632,7 +633,8 @@ pub enum Target {
         session: Option<SessionName>,
     },
     /// The daemon on this machine, through its socket, for the session in `$FIL_SESSION` (every
-    /// session, for `fil ports` outside one).
+    /// session for `fil ports`' table, that one marked; only it for `--json`; every session
+    /// outside one).
     Here,
 }
 

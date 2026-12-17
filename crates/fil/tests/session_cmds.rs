@@ -324,14 +324,13 @@ fn forward_inside_a_session_adds_and_removes() {
     // And the text form says it was asked for by a process on the host, and confirmed.
     let text = w.inside("main", &["ports"]);
     assert!(text.ok, "{}", text.stderr);
-    assert!(text.stdout.contains("SESSION main"), "{}", text.stdout);
+    assert!(text.stdout.contains("you are in main"), "{}", text.stdout);
     assert!(
-        text.stdout
-            .contains("asked for by a process on the host; you confirmed it"),
+        text.stdout.contains("asked for by the host, confirmed"),
         "{}",
         text.stdout
     );
-    assert!(!text.stdout.contains(" on probe"), "{}", text.stdout);
+    assert!(!text.stdout.contains("probe ·"), "{}", text.stdout);
 
     let rm = w.inside("main", &["forward", "--rm", &port]);
     assert!(rm.ok, "{}", rm.stderr);
@@ -443,7 +442,7 @@ fn forward_from_the_laptop_goes_over_the_pipe() {
     let ports = w.laptop(&["ports", "probe", "main"]);
     assert!(ports.ok, "{}", ports.stderr);
     assert!(
-        ports.stdout.contains("SESSION main on probe"),
+        ports.stdout.contains("fil ports · probe · 1 session"),
         "{}",
         ports.stdout
     );
@@ -595,6 +594,14 @@ fn an_in_session_command_reaches_its_session_on_an_older_daemon() {
     let out = w.inside_as(new, "work", &["forward", "-L", "80"]);
     assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
     assert!(out.stdout.contains("to session \"work\""), "{}", out.stdout);
+    // `fil ports` asks every session, but of the daemon that holds this one, so it is marked.
+    let out = w.inside_as(new, "work", &["ports"]);
+    assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout.lines().any(|l| l.contains("▶  work")),
+        "{}",
+        out.stdout
+    );
     // A session that is in neither is still "no such session" (the other daemon is of this fil's
     // family and was looked in, so the note names no daemon).
     let out = w.inside_as(new, "nowhere", &["forward", "-L", "81"]);
@@ -872,15 +879,21 @@ fn an_answer_in_several_parts_is_one_listing() {
     let text = w.laptop(&["ports", "probe"]);
     assert!(text.ok, "{}", text.stderr);
     assert!(
-        text.stdout.contains("SESSION main on probe"),
+        text.stdout.contains("fil ports · probe · 1 session"),
         "{}",
         text.stdout
     );
-    assert_eq!(text.stdout.matches("\n  2").count(), 200, "{}", text.stdout);
+    assert_eq!(
+        text.stdout.matches("\n     2").count(),
+        200,
+        "{}",
+        text.stdout
+    );
     assert!(text.stdout.contains("2199"), "{}", text.stdout);
     assert!(!text.stdout.contains("ended early"), "{}", text.stdout);
 
-    // The session asked about is sent as the request's focus.
+    // A session named on the command line is sent as the request's focus, as is this session
+    // for `--json` inside one; the table inside a session asks for every session.
     let asked = fake.asked.lock().unwrap().clone();
     assert!(
         asked.iter().all(|r| *r
@@ -897,6 +910,15 @@ fn an_answer_in_several_parts_is_one_listing() {
         asked.last(),
         Some(&Request::Ports {
             session: Some(name("main")),
+            probe_other: false
+        })
+    );
+    let table = w.inside("main", &["ports"]);
+    assert!(table.ok, "{}", table.stderr);
+    assert_eq!(
+        fake.asked.lock().unwrap().last(),
+        Some(&Request::Ports {
+            session: None,
             probe_other: false
         })
     );
@@ -1047,7 +1069,7 @@ fn times_are_shown_in_the_local_zone() {
         assert!(out.ok, "{}", out.stderr);
         out.stdout
             .lines()
-            .next()
+            .find(|l| l.contains("attached from"))
             .unwrap()
             .rsplit("since ")
             .next()

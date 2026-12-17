@@ -359,6 +359,15 @@ fn now_unix_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// Color for a table on stdout: a terminal, and neither `NO_COLOR` (any value,
+/// <https://no-color.org>) nor `TERM=dumb`.
+fn wants_color() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && std::env::var_os("TERM").is_none_or(|t| t != "dumb")
+}
+
 /// Writes the answer to stdout. A closed pipe (`fil ports | head`) is not an error.
 fn write_stdout(text: &str) {
     let mut out = std::io::stdout().lock();
@@ -743,8 +752,9 @@ pub async fn ports(target: Target, json: bool, probe_other: bool, config: &Confi
     let (place, focus, current) = match &target {
         Target::Host { host, session } => (Place::Host(host), session.clone(), None),
         Target::Here => match session_from_env() {
-            // Inside a session: this one. On the host outside one: every session.
-            Ok(s) => (Place::Here, s.clone(), s),
+            // Inside a session the table shows every session, this one marked and first; the
+            // JSON stays this session's, as scripts read it.
+            Ok(s) => (Place::Here, if json { s.clone() } else { None }, s),
             Err(e) => {
                 eprintln!("fil: {e}");
                 return FAILED;
@@ -755,7 +765,9 @@ pub async fn ports(target: Target, json: bool, probe_other: bool, config: &Confi
         session: focus.clone(),
         probe_other,
     };
-    let route = route_for(&request);
+    // Inside a session, its own daemon (of the build that holds it), focused or not: the table
+    // asks it for every session, so the one marked is always there.
+    let route = route_for(&request).or_else(|| current.clone().map(RouteTo::Session));
     let conn = match connect(&place, config, route.as_ref()).await {
         Ok(c) => c,
         Err(code) => return code,
@@ -782,6 +794,7 @@ pub async fn ports(target: Target, json: bool, probe_other: bool, config: &Confi
                         utc_offset_secs: 0,
                         zone: Some(localtime::utc_offset_secs),
                         current_session: current.as_ref().map(SessionName::as_str),
+                        color: wants_color(),
                     };
                     let text = if json {
                         render_json(&view, &opts)

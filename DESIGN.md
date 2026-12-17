@@ -392,26 +392,31 @@ Either way they are a management `Request::Forward { session, op }` (`Add(spec)`
 `fil ports` shows as much context as possible **(decided)**:
 
 ```
-$ fil ports
-SESSION main on devbox — attached from laptop since 09:12
+$ fil ports          # inside the session main on devbox
+ fil ports · this machine · 2 sessions
+  ▶  main   attached from laptop since 09:12
+     build  not attached
 
-FORWARDED
-  DIR  LAPTOP            REMOTE          OWNER                      CONNS  ↓ / ↑           LAST
-  -L   localhost:5173 →  127.0.0.1:5173  vite (pid 41872, ~/app)    2      14 MB / 220 KB  now
-       http://localhost:5173 · HTTP 200 "Vite + React"
-  -R   localhost:9000 ←  127.0.0.1:9000  your laptop                0      —               10:40
-       detached: 1 connection waiting
+ FORWARDS
+     SESSION  KIND  ON YOUR MACHINE          ON THE HOST     STATE        SERVICE
+  ▶  main     -L    localhost:5173      ━━▶  localhost:5173  ● listening  vite (pid 41872, ~/app) · HTTP 200 "Vite + React" · http://localhost:5173 · 2 open · 14 MB↓ 220 KB↑ · now
+  ▶  main     -R    localhost:9000      ◀━━  127.0.0.1:9000  ● listening  1 waiting for the link
+     build    -L    localhost:6379      ━━▶  localhost:6379  ◌ waiting    no client has bound it
 
-LISTENING IN THIS SESSION, NOT FORWARDED
-  8000  0.0.0.0 ⚠  python -m http.server (pid 42110, ~/tmp)  since 10:03  HTTP 200 "Directory listing for /"
-        ⚠ reachable by the whole network, not just through fil  →  fil forward 8000
+ ALSO LISTENING ON THE HOST
+     PORT  ADDRESS    SESSION  PROCESS                     SERVICE
+  ▶  8000  0.0.0.0 ⚠  main     python3 (pid 42110, ~/tmp)  HTTP 200 "Directory listing for /" · ⚠ reachable from the network · since 10:03 · to forward: fil forward -L 8000
+     5432  127.0.0.1  ·        postgres (pid 1201)         Postgres
 
-OTHER LISTENERS YOU OWN ON THIS HOST
-  5432  127.0.0.1  postgres (pid 1201), not started from a fil session
+    + 1 port held by other users (fil ports --json lists them)
+
+ AGENT
+  ▶  main  relayed to your machine · 1 open · 14 requests · last used 10:40
 ```
 
-- **For every forward:** direction, both endpoints, the process that owns the target, open connections, traffic in each direction, last activity and state.
-- **Unforwarded listeners:** ports started inside the session that aren't forwarded yet, each with the one command that would forward it. Other listeners you own on the host are listed separately.
+- **Layout (proposed, 2026-12-17):** one `FORWARDS` table across every session, then `ALSO LISTENING ON THE HOST`, then the agent, policy refusals and notes. Inside a session the table asks for every session and marks this one (`▶`, bold, first); `--json` there stays this session's. A state is a symbol and a word: `● listening`, `◌ waiting`, `? confirm` (a request not yet confirmed), `✖` with why (refused, port in use, denied, no address, failed). On a terminal they are colored (green, yellow, magenta, red; this session cyan, others gray, warnings yellow); with `NO_COLOR`, `TERM=dumb` or a pipe the text is the same without the color. The SERVICE column carries the rest in short `·`-separated notes, only those that apply.
+- **For every forward:** kind, both endpoints, the process that owns the target, open connections, traffic in each direction and last activity (when there was any), and state.
+- **Unforwarded listeners:** ports started inside a session that aren't forwarded yet, each with the one command that would forward it, then the user's other listeners on the host (session `·`). Other users' listeners are a count.
 - **Exposure warnings** for anything bound beyond loopback, and a **port-squat warning** on a `-L` whose target another user's listener takes (their `127.0.0.1:P` in front of the user's `[::]:P`, say): the row says so, and names and probes nothing of theirs. A target is matched to this host's listeners only when it is loopback, a wildcard or one of the host's own addresses (a bind to it succeeds); a `-L` to a database elsewhere on the remote's network has no owner here and no squat warning. The scan's cap on listeners (4,096) never hides a target: the listeners on a `-L` target's port that could take it (at the address it reaches, any loopback such as `127.0.0.2` included, or a wildcard) are kept past the cap, another user's once per address. Past the cap the read stops at the first connection, because Linux prints every listener before any connection (the listening hash first; checked by a test on the running kernel). If the socket table was not read to its end (its line bound, the time budget, or a table that could not be read), no target is given an owner and its row says "owner unknown (scan incomplete)". On a very busy host (on the order of 100,000 sockets) the 250 ms budget can run out before the cap is reached, so `-L` rows there can show that.
 - **Incomplete answers say so:** when the host cannot see all its listeners (no `/proc/net/tcp`, a bound of the scan, a timeout, a host without discovery), the answer says why, and the listing ends with an "(incomplete: …)" note. An answer holds at most 256 rows (`MAX_PORTS_ROWS`): the server-policy lines come first, then each session's rows, the user's other listeners and other users' last; past the cap the rest is cut, and the answer says so ("the list is cut at 256 rows", `"truncated": true` in JSON).
 - **Protocol probe:** a light probe labels what is listening (TLS handshake, HTTP `HEAD`, a Postgres or Redis greeting), with clickable URLs for HTTP. It probes only the user's own listeners, on loopback, when `fil ports` asks, within 300 ms per port, 1 s in all and 8 ports at a time, the `-L` targets first. **What is probed (decided, owner 2026-11-04; proposed by the coordinator, 2026-11-03; it replaces the earlier "every own listener"):** by default only the `-L` targets and the listeners started in a fil session. The user's other listeners are often tunnels (`ssh -L`, `kubectl port-forward`, `cloud-sql-proxy`, `socat`), and a probe through one reaches whatever it leads to: a production pod, a cloud database, another host, which logs a request from `fil-ports` each time. They are probed only on request: `fil ports --probe` for one answer, `daemon.toml` `[ports] probe_other = true` always. A listener held by a known forwarder is never probed, whatever is asked; the list is short and matches the process name only (`ssh`, `autossh`, `sshuttle`, `dbclient`, `kubectl`, `oc`, `k3s`, `k9s`, `cloud-sql-proxy`, `cloud_sql_proxy`, `cloudflared`, `session-manager-plugin`, `socat`, `nc`, `ncat`, `netcat`, `nc.openbsd`, `nc.traditional`, `stunnel`, `stunnel4`, `chisel`, `ngrok`, `tsh`). **A forwarder an interpreter runs is not recognised:** `gcloud compute start-iap-tunnel` and `az network bastion tunnel` run as `python3`, so one started inside a fil session is probed by default, and the probe reaches the cloud VM behind it. This gap is known and stays with the default. A `-L` target that another user's more specific listener takes (their `127.0.0.1:P` in front of the user's v6-only `[::]:P`) is neither probed nor shown as the user's. `daemon.toml` `[ports] probe` is `head` by default (HTTP status and `Server` header), `full` (a `GET`, which also shows the page title; the mockup above shows one) or `off` (which `--probe` does not override). A probe is a real connection, with real effects: most web frameworks (Flask, Express, Django, Rails) run the `GET` handler for a `HEAD`, a one-shot listener (`nc -l`, `gdbserver --once`) loses its one connection, and Postgres logs `invalid length of startup packet`. To keep them small, a server that speaks first is sent nothing, Redis is recognised from its answer to the request line, usually before it sees a `Host:` header, and a port gets more than one connection only if it hangs up on HTTP without a word. Probe results are never logged.

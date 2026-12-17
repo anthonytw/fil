@@ -40,6 +40,7 @@ const NOW: u64 = (DAY + 10 * 3600 + 40 * 60 + 30) * 1000;
 
 fn opts(host: Option<&str>) -> ViewOptions<'_> {
     ViewOptions {
+        color: false,
         host,
         now_unix_ms: NOW,
         utc_offset_secs: 0,
@@ -368,6 +369,54 @@ fn the_text_table_matches_the_golden() {
     );
 }
 
+/// Inside the session `build` (no host): its rows are marked and come first.
+#[test]
+fn inside_a_session_its_rows_are_marked_and_first() {
+    let mut o = opts(None);
+    o.current_session = Some("build");
+    golden("ports-inside.txt", &render_text(&fixed_answer(), &o));
+}
+
+/// On a terminal: this session's rows bold, the states in color, every color reset on its
+/// line; without color, no escape at all, and the same text.
+#[test]
+fn color_marks_this_session_and_the_states_and_stays_off_when_asked() {
+    let mut o = opts(Some("devbox"));
+    o.current_session = Some("main");
+    let plain = render_text(&fixed_answer(), &o);
+    assert!(!plain.contains('\x1b'), "{plain}");
+    o.color = true;
+    let colored = render_text(&fixed_answer(), &o);
+    assert!(
+        colored.contains("\x1b[1;32m● listening\x1b[0m"),
+        "{colored}"
+    );
+    assert!(
+        colored.contains("\x1b[1;31m✖ port in use\x1b[0m"),
+        "{colored}"
+    );
+    assert!(colored.contains("\x1b[1;36mmain\x1b[0m"), "{colored}");
+    assert!(colored.contains("\x1b[90mbuild\x1b[0m"), "{colored}");
+    for line in colored.lines() {
+        assert_eq!(
+            line.matches("\x1b[").count(),
+            2 * line.matches("\x1b[0m").count(),
+            "an escape left open: {line:?}"
+        );
+    }
+    let mut stripped = String::new();
+    let mut esc = false;
+    for c in colored.chars() {
+        match (esc, c) {
+            (false, '\x1b') => esc = true,
+            (true, 'm') => esc = false,
+            (true, _) => {}
+            (false, c) => stripped.push(c),
+        }
+    }
+    assert_eq!(stripped, plain);
+}
+
 #[test]
 fn the_json_matches_the_golden_and_keeps_its_layout() {
     let text = render_json(&fixed_answer(), &opts(Some("devbox")));
@@ -504,6 +553,7 @@ fn the_json_is_the_same_whatever_the_clock_and_the_zone() {
     let b = render_json(
         &answer(fixed_rows()),
         &ViewOptions {
+            color: false,
             host: Some("devbox"),
             now_unix_ms: 0,
             utc_offset_secs: -5 * 3600,
@@ -528,6 +578,7 @@ fn times_follow_the_zone_and_name_the_day_when_it_is_not_today() {
     let text = render_text(
         &answer(rows),
         &ViewOptions {
+            color: false,
             host: None,
             now_unix_ms: NOW,
             utc_offset_secs: 3600,
@@ -536,7 +587,8 @@ fn times_follow_the_zone_and_name_the_day_when_it_is_not_today() {
         },
     );
     assert!(
-        text.contains("SESSION main — attached from laptop since 10:12"),
+        text.contains("main   attached from laptop since 10:12")
+            || text.contains("main  attached from laptop since 10:12"),
         "{text}"
     );
     assert!(text.contains("since 2023-11-13 10:12"), "{text}");
@@ -671,7 +723,7 @@ fn an_answer_in_parts_is_one_table() {
     assert!(a.complete && !a.truncated);
     let text = render_text(&a, &opts(None));
     assert_eq!(
-        text.lines().filter(|l| l.starts_with("  1")).count(),
+        text.lines().filter(|l| l.starts_with("     1")).count(),
         rows.len()
     );
     assert!(!text.contains("cut at") && !text.contains("ended early"));
@@ -753,13 +805,14 @@ fn a_target_another_user_holds_is_flagged_on_its_row() {
     let text = render_text(&fixed_answer(), &opts(Some("devbox")));
     let row = text
         .lines()
-        .find(|l| l.contains("localhost:6379 →"))
+        .find(|l| l.contains("localhost:6379 ⚠"))
         .unwrap_or_else(|| panic!("{text}"));
-    assert!(row.contains("another user ⚠"), "{row}");
     assert!(
-        text.contains("⚠ another user's listener holds this target on the host"),
-        "{text}"
+        row.contains("⚠ another user's listener holds this target"),
+        "{row}"
     );
+    // Another user's process is never named.
+    assert!(!row.contains("pid"), "{row}");
 }
 
 #[test]
@@ -773,7 +826,10 @@ fn anything_but_ports_is_an_error_that_names_no_text() {
 #[test]
 fn an_empty_answer_says_so() {
     let text = render_text(&answer(vec![]), &opts(Some("devbox")));
-    assert_eq!(text, "no sessions\n");
+    assert_eq!(
+        text,
+        " fil ports · devbox · 0 sessions\n    no sessions\n\n FORWARDS\n    none\n"
+    );
     let v: serde_json::Value =
         serde_json::from_str(&render_json(&answer(vec![]), &opts(None))).unwrap();
     assert_eq!(v["sessions"].as_array().unwrap().len(), 0);
@@ -792,7 +848,11 @@ fn a_forward_with_no_session_row_still_shows_under_its_session() {
         true,
     ))];
     let text = render_text(&answer(rows), &opts(Some("devbox")));
-    assert!(text.starts_with("SESSION orphan on devbox\n"), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.contains("orphan") && l.contains("-L")),
+        "{text}"
+    );
     assert!(text.contains("-L"), "{text}");
 }
 
@@ -801,12 +861,12 @@ fn ipv6_is_bracketed_once_in_the_table() {
     let text = render_text(&answer(fixed_rows()), &opts(Some("devbox")));
     assert!(!text.contains("[["), "{text}");
     for want in [
-        "localhost:9443 →",
+        "localhost:9443 ",
         "[2001:db8::1]:443",
-        "[::1]:3000 ←",
+        "[::1]:3000 ",
         "127.0.0.1:9100",
-        "[2001:db8::2]:8444 →",
-        "[::1]:8443 →",
+        "[2001:db8::2]:8444 ",
+        "[::1]:8443 ",
     ] {
         assert!(text.contains(want), "{want}:\n{text}");
     }
@@ -829,6 +889,7 @@ fn the_forward_hint_is_a_command_that_works_where_ports_was_run() {
     ];
     let hint = |host: Option<&str>, current: Option<&str>| {
         let o = ViewOptions {
+            color: false,
             current_session: current,
             ..opts(host)
         };
@@ -866,10 +927,11 @@ fn the_forward_hint_is_a_command_that_works_where_ports_was_run() {
         );
         // Inside that very session the hint needs no name, and it never starts with the name.
         let o = ViewOptions {
+            color: false,
             current_session: Some(odd),
             ..opts(None)
         };
-        assert!(render_text(&answer(rows), &o).contains("→  fil forward -L 8000"));
+        assert!(render_text(&answer(rows), &o).contains("to forward: fil forward -L 8000"));
     }
     // Inside that session: neither. In another or none: the session through the environment.
     let t = hint(None, Some("main"));
@@ -915,14 +977,14 @@ fn a_withheld_target_and_bind_show_as_the_client_network() {
     }
     let r_row = text
         .lines()
-        .find(|l| l.contains("←"))
+        .find(|l| l.contains("◀━━"))
         .unwrap_or_else(|| panic!("{text}"));
-    assert!(r_row.contains("(client network) ←"), "{r_row}");
+    assert!(r_row.contains("(client network)"), "{r_row}");
     let l_row = text
         .lines()
         .find(|l| l.contains("-L"))
         .unwrap_or_else(|| panic!("{text}"));
-    assert!(l_row.contains("(client network):8080 →"), "{l_row}");
+    assert!(l_row.contains("(client network):8080 "), "{l_row}");
 
     let json = render_json(&answer(rows), &opts(Some("devbox")));
     for gone in ["intranet", "192.0.2.5"] {
@@ -1005,7 +1067,7 @@ fn refused_socks_connections_are_a_count_on_the_d_row() {
     ]);
     let text = render_text(&a, &opts(None));
     assert!(
-        text.contains("server policy refused 3 SOCKS connections through it (latest: PermitOpen"),
+        text.contains("⚠ policy refused 3 SOCKS connections (latest: PermitOpen"),
         "{text}"
     );
     assert!(!text.contains("refused by server policy:"), "{text}");
@@ -1034,8 +1096,7 @@ fn a_target_whose_owner_is_unknown_says_so() {
         PortsRow::Forward(f),
     ]);
     let text = render_text(&a, &opts(None));
-    assert!(text.contains("unknown (scan incomplete)"), "{text}");
-    assert!(text.contains("owner unknown: the host's socket table was not read to its end"));
+    assert!(text.contains("owner unknown"), "{text}");
     assert!(render_json(&a, &opts(None)).contains("\"target_unknown\": true"));
 }
 

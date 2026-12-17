@@ -39,6 +39,9 @@ pub struct ViewOptions<'a> {
     /// time from before a daylight-saving change is shown in the offset it had. When set it
     /// replaces `utc_offset_secs`.
     pub zone: Option<fn(i64) -> i32>,
+    /// Color the text table (a terminal that wants it: not `NO_COLOR`, not `TERM=dumb`). The
+    /// symbols and the layout are the same without it.
+    pub color: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -265,14 +268,6 @@ fn size(n: u64) -> String {
     }
 }
 
-fn traffic(f: &ForwardRow) -> String {
-    if f.bytes_down == 0 && f.bytes_up == 0 {
-        "—".to_string()
-    } else {
-        format!("{} / {}", size(f.bytes_down), size(f.bytes_up))
-    }
-}
-
 fn process(p: &ProcessInfo) -> String {
     let name = sanitize_inline(p.name.as_str());
     let name = if name.trim().is_empty() {
@@ -360,36 +355,566 @@ fn exposed_listener(addr: std::net::IpAddr) -> bool {
     !reaches_loopback(addr)
 }
 
-fn side_name(s: Side) -> &'static str {
-    match s {
-        Side::Laptop => "the laptop",
-        Side::Remote => "the host",
+// ---- text -------------------------------------------------------------------------------------
+//
+// One table of every forward, a quieter one of the other listeners, and short blocks for the
+// agent, policy refusals and notes. States are a symbol and a word, colored on a terminal
+// (`ViewOptions::color`); the symbols stay without color, so piped output reads the same.
+
+/// An SGR color for a cell, or none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Plain,
+    Green,
+    Yellow,
+    Red,
+    Magenta,
+    Cyan,
+    Gray,
+}
+
+impl Tone {
+    fn code(self) -> Option<&'static str> {
+        match self {
+            Tone::Plain => None,
+            Tone::Green => Some("32"),
+            Tone::Yellow => Some("33"),
+            Tone::Red => Some("31"),
+            Tone::Magenta => Some("35"),
+            Tone::Cyan => Some("36"),
+            Tone::Gray => Some("90"),
+        }
     }
 }
 
-// ---- text -------------------------------------------------------------------------------------
+struct Cell {
+    text: String,
+    tone: Tone,
+}
 
-fn pad(cells: &[String], widths: &[usize]) -> String {
-    let mut out = String::new();
-    for (i, (c, w)) in cells.iter().zip(widths).enumerate() {
-        if i + 1 == cells.len() {
-            out.push_str(c);
+fn cell(text: impl Into<String>, tone: Tone) -> Cell {
+    Cell {
+        text: text.into(),
+        tone,
+    }
+}
+
+struct Row {
+    cells: Vec<Cell>,
+    /// This session's row: bold.
+    bold: bool,
+}
+
+/// `text` in `tone` (bold too when `bold`), or as it is without color.
+fn paint(text: &str, tone: Tone, bold: bool, o: &ViewOptions<'_>) -> String {
+    if !o.color || text.is_empty() {
+        return text.to_string();
+    }
+    let codes: Vec<&str> = bold.then_some("1").into_iter().chain(tone.code()).collect();
+    if codes.is_empty() {
+        text.to_string()
+    } else {
+        format!("\x1b[{}m{text}\x1b[0m", codes.join(";"))
+    }
+}
+
+/// A table: the header in gray, every column as wide as its widest cell, the last unpadded, no
+/// trailing space.
+fn table(head: &[&str], rows: &[Row], o: &ViewOptions<'_>, out: &mut String) {
+    let mut w: Vec<usize> = head.iter().map(|h| h.chars().count()).collect();
+    // The marker column keeps its place whether or not this session has a row here, so every
+    // table lines up.
+    if head.first() == Some(&"") {
+        w[0] = 1;
+    }
+    for r in rows {
+        for (w, c) in w.iter_mut().zip(&r.cells) {
+            *w = (*w).max(c.text.chars().count());
+        }
+    }
+    let line = |cells: Vec<(&str, Tone)>, bold: bool| {
+        let mut s = String::from(" ");
+        let last = cells.len().saturating_sub(1);
+        for (i, (text, tone)) in cells.into_iter().enumerate() {
+            s.push(' ');
+            s.push_str(&paint(text, tone, bold, o));
+            if i < last {
+                s.push_str(&" ".repeat(w[i] - text.chars().count() + 1));
+            }
+        }
+        let trimmed = s.trim_end().len();
+        s.truncate(trimmed);
+        s.push('\n');
+        s
+    };
+    out.push_str(&line(
+        head.iter().map(|h| (*h, Tone::Gray)).collect(),
+        false,
+    ));
+    for r in rows {
+        out.push_str(&line(
+            r.cells.iter().map(|c| (c.text.as_str(), c.tone)).collect(),
+            r.bold,
+        ));
+    }
+}
+
+fn section(title: &str, o: &ViewOptions<'_>, out: &mut String) {
+    out.push('\n');
+    out.push(' ');
+    out.push_str(&paint(title, Tone::Plain, true, o));
+    out.push('\n');
+}
+
+/// `▶` for this session's rows.
+fn marker(current: bool) -> Cell {
+    if current {
+        cell("▶", Tone::Cyan)
+    } else {
+        cell("", Tone::Plain)
+    }
+}
+
+fn session_cell(name: &str, current: bool) -> Cell {
+    cell(
+        sanitize_inline(name),
+        if current { Tone::Cyan } else { Tone::Gray },
+    )
+}
+
+fn is_current(name: &str, o: &ViewOptions<'_>) -> bool {
+    o.current_session.is_some_and(|c| c == name)
+}
+
+/// A forward's state: a symbol and a word, and its tone (the arrow takes it too).
+fn forward_state(f: &ForwardRow) -> (String, Tone) {
+    let bad = |word: &str| (format!("✖ {word}"), Tone::Red);
+    match (&f.listen, &f.policy) {
+        (_, Some(_)) | (Some(ListenState::Failed(BindFailure::Policy)), _) => bad("refused"),
+        (Some(ListenState::Failed(BindFailure::AddrInUse)), _) => bad("port in use"),
+        (Some(ListenState::Failed(BindFailure::PermissionDenied)), _) => bad("denied"),
+        (Some(ListenState::Failed(BindFailure::AddrNotAvailable)), _) => bad("no address"),
+        (Some(ListenState::Failed(BindFailure::Other)), _) => bad("failed"),
+        _ if f.origin == Origin::Request && !f.consented => {
+            ("? confirm".to_string(), Tone::Magenta)
+        }
+        (None, _) => ("◌ waiting".to_string(), Tone::Yellow),
+        (Some(ListenState::Listening { .. }), _) => ("● listening".to_string(), Tone::Green),
+    }
+}
+
+/// The SERVICE column of a forward: what is behind it, then whatever needs saying, short.
+fn forward_notes(f: &ForwardRow, o: &ViewOptions<'_>) -> (String, bool) {
+    let spec = &f.spec;
+    let port = listening_port(f);
+    let bind_side = listener_side(spec.kind());
+    let mut notes: Vec<String> = Vec::new();
+    let mut warn = false;
+    match spec.kind() {
+        ForwardKind::Local if f.target_other_user => {
+            warn = true;
+            notes.push("⚠ another user's listener holds this target".to_string());
+        }
+        ForwardKind::Local if f.target_unknown => notes.push("owner unknown".to_string()),
+        ForwardKind::Local => {
+            if let Some(p) = &f.owner {
+                notes.push(process(p));
+            }
+        }
+        ForwardKind::Remote => {}
+        ForwardKind::Dynamic => notes.push("SOCKS".to_string()),
+    }
+    if let Some(p) = &f.probe {
+        notes.push(probe_text(p));
+        // A web server on the far end of a `-L` is reached at this machine's address.
+        if spec.kind() == ForwardKind::Local && matches!(p.kind, ProbeKind::Http { .. }) {
+            let host = match spec.bind() {
+                BindAddr::Ip(ip) if !ip.is_unspecified() => ip.to_string(),
+                _ => "localhost".to_string(),
+            };
+            notes.push(format!("http://{}", host_port(&host, port)));
+        }
+    }
+    match (&f.listen, &f.policy) {
+        (_, Some(r)) => notes.push(format!("server policy: {r}")),
+        (Some(ListenState::Failed(BindFailure::Policy)), None) => {}
+        (Some(ListenState::Failed(why)), None) => {
+            let side = match bind_side {
+                Side::Laptop => "on your machine",
+                Side::Remote => "on the host",
+            };
+            // The state says "port in use" already: only where.
+            notes.push(if *why == BindFailure::AddrInUse {
+                side.to_string()
+            } else {
+                format!("{} {side}", bind_failure(*why))
+            });
+        }
+        (None, None) if !(f.origin == Origin::Request && !f.consented) => {
+            notes.push(match bind_side {
+                Side::Laptop => "no client has bound it".to_string(),
+                Side::Remote => "not listening yet".to_string(),
+            });
+        }
+        _ => {}
+    }
+    if f.origin == Origin::Request {
+        notes.push(if f.consented {
+            "asked for by the host, confirmed".to_string()
         } else {
-            out.push_str(c);
-            out.push_str(&" ".repeat(w - c.chars().count() + 2));
+            "asked for by the host, not confirmed".to_string()
+        });
+    }
+    if forward_spec::is_exposed(spec) {
+        warn = true;
+        notes.push("⚠ reachable from the network".to_string());
+    }
+    if f.peers_refused > 0 {
+        notes.push(format!("{} refused: not your user", f.peers_refused));
+    }
+    if let Some(s) = &f.socks_refused {
+        warn = true;
+        notes.push(format!(
+            "⚠ policy refused {} SOCKS connection{} (latest: {})",
+            s.count,
+            if s.count == 1 { "" } else { "s" },
+            s.last
+        ));
+    }
+    if f.waiting > 0 {
+        notes.push(format!("{} waiting for the link", f.waiting));
+    }
+    if spec.port() == 0 && spec.kind() == ForwardKind::Remote {
+        notes.push("a free port".to_string());
+    }
+    if f.conns > 0 || f.bytes_down > 0 || f.bytes_up > 0 {
+        notes.push(format!(
+            "{} open · {}↓ {}↑ · {}",
+            f.conns,
+            size(f.bytes_down),
+            size(f.bytes_up),
+            last_activity(f.last_unix_ms, o)
+        ));
+    }
+    (notes.join(" · "), warn)
+}
+
+fn forward_table_row(f: &ForwardRow, o: &ViewOptions<'_>) -> Row {
+    let spec = &f.spec;
+    let port = listening_port(f);
+    let own = bind_endpoint(spec.bind(), port, listener_side(spec.kind()));
+    let (here, arrow, there) = match (spec.kind(), spec.target()) {
+        (ForwardKind::Local, Some(t)) => (
+            own,
+            "━━▶",
+            host_port(&sanitize_inline(t.host.to_string()), t.port.get()),
+        ),
+        (ForwardKind::Remote, Some(t)) => (
+            host_port(&sanitize_inline(t.host.to_string()), t.port.get()),
+            "◀━━",
+            own,
+        ),
+        // The client kept a target beyond loopback to itself.
+        (ForwardKind::Remote, None) => (fil_proto::mux::WITHHELD_TARGET.to_string(), "◀━━", own),
+        _ => (own, "", String::new()),
+    };
+    let there = if f.target_other_user {
+        format!("{there} ⚠")
+    } else {
+        there
+    };
+    let (state, tone) = forward_state(f);
+    let (notes, warn) = forward_notes(f, o);
+    let current = is_current(f.session.as_str(), o);
+    Row {
+        cells: vec![
+            marker(current),
+            session_cell(f.session.as_str(), current),
+            cell(spec.kind().flag(), Tone::Plain),
+            cell(here, Tone::Plain),
+            cell(arrow, tone),
+            cell(
+                there,
+                if f.target_other_user {
+                    Tone::Yellow
+                } else {
+                    Tone::Plain
+                },
+            ),
+            cell(state, tone),
+            cell(notes, if warn { Tone::Yellow } else { Tone::Gray }),
+        ],
+        bold: current,
+    }
+}
+
+/// A row of a listener on the host that no forward points at.
+fn listener_table_row(
+    l: &ListenerRow,
+    session: Option<&str>,
+    who: Option<String>,
+    o: &ViewOptions<'_>,
+) -> Row {
+    let exposed = exposed_listener(l.addr);
+    let mut addr = l.addr.to_string();
+    if exposed {
+        addr.push_str(" ⚠");
+    }
+    let mut notes = Vec::new();
+    if let Some(p) = &l.probe {
+        notes.push(probe_text(p));
+    }
+    if exposed {
+        notes.push("⚠ reachable from the network".to_string());
+    }
+    if l.since_unix_ms != 0 {
+        notes.push(since(l, o));
+    }
+    if let Some(s) = session {
+        notes.push(format!("to forward: {}", forward_hint(l.port.get(), s, o)));
+    }
+    let current = session.is_some_and(|s| is_current(s, o));
+    Row {
+        cells: vec![
+            marker(current),
+            cell(l.port.get().to_string(), Tone::Plain),
+            cell(addr, if exposed { Tone::Yellow } else { Tone::Plain }),
+            match session {
+                Some(s) => session_cell(s, current),
+                None => cell("·", Tone::Gray),
+            },
+            cell(who.unwrap_or_default(), Tone::Plain),
+            cell(
+                notes.join(" · "),
+                if exposed { Tone::Yellow } else { Tone::Gray },
+            ),
+        ],
+        bold: current,
+    }
+}
+
+fn since(l: &ListenerRow, o: &ViewOptions<'_>) -> String {
+    format!("since {}", when(l.since_unix_ms, o))
+}
+
+/// A session's line under the title: whether a client is attached, and from where.
+fn session_line(s: &SessionView<'_>, o: &ViewOptions<'_>) -> Row {
+    let current = is_current(&s.name, o);
+    let state = match s.summary.map(|s| &s.attached) {
+        Some(Some(a)) => cell(
+            format!(
+                "attached from {} since {}",
+                sanitize_inline(a.host.as_str()),
+                when(a.since_unix_ms, o)
+            ),
+            Tone::Green,
+        ),
+        Some(None) => cell("not attached", Tone::Gray),
+        None => cell("", Tone::Plain),
+    };
+    Row {
+        cells: vec![marker(current), session_cell(&s.name, current), state],
+        bold: current,
+    }
+}
+
+/// The answer as one table of forwards across every session, this session's first.
+pub fn render_text(answer: &PortsAnswer, o: &ViewOptions<'_>) -> String {
+    let view = group(&answer.rows);
+    let mut out = String::new();
+
+    // The title, and a line per session.
+    let n = view.sessions.len();
+    let mut title = format!(
+        "fil ports · {} · {n} session{}",
+        o.host.map_or("this machine".to_string(), sanitize_inline),
+        if n == 1 { "" } else { "s" }
+    );
+    if let Some(c) = o.current_session {
+        title.push_str(&format!(" · you are in {}", sanitize_inline(c)));
+    }
+    out.push(' ');
+    out.push_str(&paint(&title, Tone::Plain, true, o));
+    out.push('\n');
+    // This session first, then the others in the daemon's order.
+    let mut sessions: Vec<&SessionView<'_>> = view.sessions.iter().collect();
+    sessions.sort_by_key(|s| !is_current(&s.name, o));
+    if sessions.is_empty() {
+        out.push_str("    no sessions\n");
+    } else {
+        let rows: Vec<Row> = sessions.iter().map(|s| session_line(s, o)).collect();
+        let mut t = String::new();
+        table(&["", "", ""], &rows, o, &mut t);
+        // The empty header line of a table with no headings.
+        out.push_str(t.split_once('\n').map_or("", |(_, rest)| rest));
+    }
+
+    // Every forward.
+    let forwards: Vec<&ForwardRow> = sessions
+        .iter()
+        .flat_map(|s| s.forwards.iter().copied())
+        .collect();
+    section("FORWARDS", o, &mut out);
+    if forwards.is_empty() {
+        out.push_str("    none\n");
+    } else {
+        let rows: Vec<Row> = forwards.iter().map(|f| forward_table_row(f, o)).collect();
+        table(
+            &[
+                "",
+                "SESSION",
+                "KIND",
+                "ON YOUR MACHINE",
+                "",
+                "ON THE HOST",
+                "STATE",
+                "SERVICE",
+            ],
+            &rows,
+            o,
+            &mut out,
+        );
+    }
+
+    // The listeners on the host that no forward points at: the sessions' first, then the
+    // user's others.
+    let mut rows: Vec<Row> = Vec::new();
+    for s in &sessions {
+        for (l, p) in &s.listeners {
+            rows.push(listener_table_row(l, Some(&s.name), Some(process(p)), o));
+        }
+    }
+    for l in &view.mine {
+        let who = match &l.owner {
+            ListenerOwner::Mine(Some(p)) => process(p),
+            _ => "owner unknown".to_string(),
+        };
+        rows.push(listener_table_row(l, None, Some(who), o));
+    }
+    if !rows.is_empty() {
+        section("ALSO LISTENING ON THE HOST", o, &mut out);
+        table(
+            &["", "PORT", "ADDRESS", "SESSION", "PROCESS", "SERVICE"],
+            &rows,
+            o,
+            &mut out,
+        );
+    }
+    if !view.other.is_empty() {
+        let exposed = view
+            .other
+            .iter()
+            .filter(|l| exposed_listener(l.addr))
+            .count();
+        let mut line = format!(
+            "    + {} port{} held by other users",
+            view.other.len(),
+            if view.other.len() == 1 { "" } else { "s" }
+        );
+        if exposed > 0 {
+            line.push_str(&format!(", {exposed} reachable from the network"));
+        }
+        line.push_str(" (fil ports --json lists them)");
+        out.push('\n');
+        out.push_str(&paint(&line, Tone::Gray, false, o));
+        out.push('\n');
+    }
+
+    // The agent, per session.
+    let agents: Vec<Row> = sessions
+        .iter()
+        .filter_map(|s| s.agent.map(|a| (s, a)))
+        .map(|(s, a)| {
+            let current = is_current(&s.name, o);
+            Row {
+                cells: vec![
+                    marker(current),
+                    session_cell(&s.name, current),
+                    cell(
+                        format!(
+                            "relayed to your machine · {} open · {} request{} · last used {}",
+                            a.conns,
+                            a.requests,
+                            if a.requests == 1 { "" } else { "s" },
+                            match last_activity(a.last_unix_ms, o).as_str() {
+                                "—" => "never".to_string(),
+                                t => t.to_string(),
+                            }
+                        ),
+                        Tone::Plain,
+                    ),
+                ],
+                bold: current,
+            }
+        })
+        .collect();
+    if !agents.is_empty() {
+        section("AGENT", o, &mut out);
+        let mut t = String::new();
+        table(&["", "", ""], &agents, o, &mut t);
+        out.push_str(t.split_once('\n').map_or("", |(_, rest)| rest));
+    }
+
+    // What server policy refused, per session.
+    let refused: Vec<Row> = sessions
+        .iter()
+        .flat_map(|s| s.refused.iter().map(move |r| (s, r)))
+        .map(|(s, r)| {
+            let current = is_current(&s.name, o);
+            Row {
+                cells: vec![
+                    marker(current),
+                    session_cell(&s.name, current),
+                    cell(refused_what(r), Tone::Plain),
+                    cell("✖", Tone::Red),
+                    cell(r.why.to_string(), Tone::Gray),
+                ],
+                bold: current,
+            }
+        })
+        .collect();
+    if !refused.is_empty() {
+        section("REFUSED BY SERVER POLICY", o, &mut out);
+        let mut t = String::new();
+        table(&["", "", "", "", ""], &refused, o, &mut t);
+        out.push_str(t.split_once('\n').map_or("", |(_, rest)| rest));
+    }
+
+    if !view.policy.is_empty() {
+        section("SERVER POLICY", o, &mut out);
+        for p in &view.policy {
+            out.push_str("    ");
+            out.push_str(&paint(
+                &format!("⚠ {}", policy_line(p)),
+                Tone::Yellow,
+                false,
+                o,
+            ));
+            out.push('\n');
+        }
+    }
+
+    let mut notes = Vec::new();
+    if answer.truncated {
+        notes.push(format!(
+            "(the list is cut at {MAX_PORTS_ROWS} rows: there are more)"
+        ));
+    }
+    if !answer.complete {
+        notes.push("(the answer ended early: some rows may be missing)".to_string());
+    }
+    if let Some(why) = answer.incomplete {
+        notes.push(incomplete_note(why));
+    }
+    if !notes.is_empty() {
+        out.push('\n');
+        for n in notes {
+            out.push_str("    ");
+            out.push_str(&paint(&n, Tone::Gray, false, o));
+            out.push('\n');
         }
     }
     out
-}
-
-fn widths(head: &[&str], rows: &[Vec<String>]) -> Vec<usize> {
-    let mut w: Vec<usize> = head.iter().map(|h| h.chars().count()).collect();
-    for r in rows {
-        for (w, c) in w.iter_mut().zip(r) {
-            *w = (*w).max(c.chars().count());
-        }
-    }
-    w
 }
 
 /// The one command that would forward a listener's port, runnable where `fil ports` was run:
@@ -429,317 +954,6 @@ fn shell_word(word: &str) -> String {
     } else {
         format!("'{}'", word.replace('\'', "'\\''"))
     }
-}
-
-fn forward_row(f: &ForwardRow, o: &ViewOptions<'_>) -> (Vec<String>, Vec<String>) {
-    let spec = &f.spec;
-    let port = listening_port(f);
-    let bind_side = listener_side(spec.kind());
-    let own = bind_endpoint(spec.bind(), port, bind_side);
-    let (laptop, arrow, remote) = match (spec.kind(), spec.target()) {
-        (ForwardKind::Local, Some(t)) => (
-            own,
-            "→",
-            host_port(&sanitize_inline(t.host.to_string()), t.port.get()),
-        ),
-        (ForwardKind::Remote, Some(t)) => (
-            host_port(&sanitize_inline(t.host.to_string()), t.port.get()),
-            "←",
-            own,
-        ),
-        // The client kept a target beyond loopback to itself.
-        (ForwardKind::Remote, None) => (fil_proto::mux::WITHHELD_TARGET.to_string(), "←", own),
-        _ => (own, "→", "(SOCKS)".to_string()),
-    };
-    let owner = match spec.kind() {
-        ForwardKind::Local if f.target_other_user => "another user ⚠".to_string(),
-        ForwardKind::Local if f.target_unknown => "unknown (scan incomplete)".to_string(),
-        ForwardKind::Local => f.owner.as_ref().map_or("—".to_string(), process),
-        ForwardKind::Remote => "your laptop".to_string(),
-        ForwardKind::Dynamic => "—".to_string(),
-    };
-    let cells = vec![
-        spec.kind().flag().to_string(),
-        format!("{laptop} {arrow}"),
-        remote,
-        owner,
-        f.conns.to_string(),
-        traffic(f),
-        last_activity(f.last_unix_ms, o),
-    ];
-
-    let mut detail = Vec::new();
-    if f.target_other_user {
-        detail.push(
-            "⚠ another user's listener holds this target on the host: connections through this forward reach them"
-                .to_string(),
-        );
-    }
-    if f.target_unknown {
-        detail.push(
-            "owner unknown: the host's socket table was not read to its end, so fil cannot tell who listens on this target"
-                .to_string(),
-        );
-    }
-    if let Some(p) = &f.probe {
-        let mut line = String::new();
-        // A web server on the far end of a `-L` is reached at the laptop's address.
-        if spec.kind() == ForwardKind::Local && matches!(p.kind, ProbeKind::Http { .. }) {
-            let host = match spec.bind() {
-                BindAddr::Ip(ip) if !ip.is_unspecified() => ip.to_string(),
-                _ => "localhost".to_string(),
-            };
-            line.push_str(&format!("http://{} · ", host_port(&host, port)));
-        }
-        line.push_str(&probe_text(p));
-        detail.push(line);
-    }
-    match f.listen {
-        None => detail.push(match bind_side {
-            Side::Laptop => "not listening yet: no client has bound it".to_string(),
-            Side::Remote => "not listening yet".to_string(),
-        }),
-        // The policy line below says it, with the setting.
-        Some(ListenState::Failed(BindFailure::Policy)) if f.policy.is_some() => {}
-        Some(ListenState::Failed(why)) => detail.push(format!(
-            "⚠ not listening on {}: {}",
-            side_name(bind_side),
-            bind_failure(why)
-        )),
-        Some(ListenState::Listening { .. }) => {}
-    }
-    if let Some(r) = &f.policy {
-        detail.push(format!("⚠ refused by server policy: {r}"));
-    }
-    if f.peers_refused > 0 {
-        // A count only: the daemon never says whose they were.
-        detail.push(format!(
-            "{} connection{} refused: not from your user on the host (remote_peers = same-user)",
-            f.peers_refused,
-            if f.peers_refused == 1 { "" } else { "s" }
-        ));
-    }
-    if let Some(s) = &f.socks_refused {
-        // A count and the setting: the targets are not named (DESIGN.md section 11.2).
-        detail.push(format!(
-            "⚠ server policy refused {} SOCKS connection{} through it (latest: {})",
-            s.count,
-            if s.count == 1 { "" } else { "s" },
-            s.last
-        ));
-    }
-    if f.waiting > 0 {
-        detail.push(format!(
-            "{} connection{} waiting for the link",
-            f.waiting,
-            if f.waiting == 1 { "" } else { "s" }
-        ));
-    }
-    match (f.origin, f.consented) {
-        (Origin::Request, false) => detail.push(
-            "asked for by a process on the host (fil forward); not confirmed at this client yet"
-                .to_string(),
-        ),
-        (Origin::Request, true) => {
-            detail.push("asked for by a process on the host; you confirmed it".to_string());
-        }
-        (Origin::Client, _) => {}
-    }
-    if forward_spec::is_exposed(spec) {
-        detail.push(format!(
-            "⚠ bound beyond loopback: reachable from outside {}, not only through fil",
-            side_name(bind_side)
-        ));
-    }
-    if spec.port() == 0 && spec.kind() == ForwardKind::Remote {
-        detail.push("asked the host for a free port".to_string());
-    }
-    (cells, detail)
-}
-
-fn listener_lines(
-    rows: &[(&ListenerRow, &ProcessInfo)],
-    session: &str,
-    o: &ViewOptions<'_>,
-    out: &mut String,
-) {
-    let cells: Vec<Vec<String>> = rows
-        .iter()
-        .map(|(l, p)| {
-            let mut addr = l.addr.to_string();
-            if exposed_listener(l.addr) {
-                addr.push_str(" ⚠");
-            }
-            vec![
-                l.port.get().to_string(),
-                addr,
-                process(p),
-                since(l, o),
-                l.probe.as_ref().map_or(String::new(), probe_text),
-            ]
-        })
-        .collect();
-    let w = widths(&["", "", "", "", ""], &cells);
-    for ((l, _), c) in rows.iter().zip(&cells) {
-        // The probe is the last cell: it may be empty, and the line carries no trailing space.
-        let mut line = format!("  {}", pad(c, &w));
-        line.truncate(line.trim_end().len());
-        out.push_str(&line);
-        out.push('\n');
-        let hint = forward_hint(l.port.get(), session, o);
-        if exposed_listener(l.addr) {
-            out.push_str(&format!(
-                "        ⚠ reachable from outside this host, not just through fil  →  {hint}\n"
-            ));
-        } else {
-            out.push_str(&format!("        →  {hint}\n"));
-        }
-    }
-}
-
-fn since(l: &ListenerRow, o: &ViewOptions<'_>) -> String {
-    if l.since_unix_ms == 0 {
-        String::new()
-    } else {
-        format!("since {}", when(l.since_unix_ms, o))
-    }
-}
-
-fn host_listener_lines<'a>(
-    rows: impl Iterator<Item = &'a ListenerRow>,
-    out: &mut String,
-    o: &ViewOptions<'_>,
-) {
-    for l in rows {
-        let mut line = format!("  {}  {}", l.port.get(), l.addr);
-        if exposed_listener(l.addr) {
-            line.push_str(" ⚠");
-        }
-        match &l.owner {
-            ListenerOwner::Mine(Some(p)) => {
-                line.push_str(&format!("  {}, not started from a fil session", process(p)));
-            }
-            ListenerOwner::Mine(None) => {
-                line.push_str("  owner unknown, not started from a fil session");
-            }
-            _ => {}
-        }
-        if l.since_unix_ms != 0 {
-            line.push_str(&format!("  {}", since(l, o)));
-        }
-        if let Some(p) = &l.probe {
-            line.push_str(&format!("  {}", probe_text(p)));
-        }
-        out.push_str(&line);
-        out.push('\n');
-    }
-}
-
-fn header(s: &SessionView<'_>, o: &ViewOptions<'_>) -> String {
-    let mut out = format!("SESSION {}", sanitize_inline(&s.name));
-    if let Some(h) = o.host {
-        out.push_str(&format!(" on {}", sanitize_inline(h)));
-    }
-    match s.summary.map(|s| &s.attached) {
-        Some(Some(a)) => out.push_str(&format!(
-            " — attached from {} since {}",
-            sanitize_inline(a.host.as_str()),
-            when(a.since_unix_ms, o)
-        )),
-        Some(None) => out.push_str(" — not attached"),
-        None => {}
-    }
-    out
-}
-
-/// The answer as the section 7.4 table.
-pub fn render_text(answer: &PortsAnswer, o: &ViewOptions<'_>) -> String {
-    let view = group(&answer.rows);
-    let mut out = String::new();
-    for s in &view.sessions {
-        out.push_str(&header(s, o));
-        out.push_str("\n\n");
-        out.push_str("FORWARDED\n");
-        if s.forwards.is_empty() {
-            out.push_str("  none\n");
-        } else {
-            let built: Vec<_> = s.forwards.iter().map(|f| forward_row(f, o)).collect();
-            let rows: Vec<Vec<String>> = built.iter().map(|(c, _)| c.clone()).collect();
-            let head = ["DIR", "LAPTOP", "REMOTE", "OWNER", "CONNS", "↓ / ↑", "LAST"];
-            let w = widths(&head, &rows);
-            let indent = " ".repeat(2 + w[0] + 2);
-            let head_cells: Vec<String> = head.iter().map(|h| h.to_string()).collect();
-            out.push_str(&format!("  {}\n", pad(&head_cells, &w)));
-            for (cells, detail) in &built {
-                out.push_str(&format!("  {}\n", pad(cells, &w)));
-                for d in detail {
-                    out.push_str(&format!("{indent}{d}\n"));
-                }
-            }
-        }
-        if !s.listeners.is_empty() {
-            out.push_str("\nLISTENING IN THIS SESSION, NOT FORWARDED\n");
-            listener_lines(&s.listeners, &s.name, o, &mut out);
-        }
-        if let Some(a) = s.agent {
-            out.push_str("\nAGENT\n");
-            out.push_str(&format!(
-                "  relayed to this client: {} connection{} open, {} request{}, last used {}\n",
-                a.conns,
-                if a.conns == 1 { "" } else { "s" },
-                a.requests,
-                if a.requests == 1 { "" } else { "s" },
-                match last_activity(a.last_unix_ms, o).as_str() {
-                    "—" => "never".to_string(),
-                    t => t.to_string(),
-                }
-            ));
-        }
-        if !s.refused.is_empty() {
-            out.push_str("\nREFUSED BY SERVER POLICY\n");
-            for r in &s.refused {
-                out.push_str(&format!("  {}: {}\n", refused_what(r), r.why));
-            }
-        }
-        out.push('\n');
-    }
-    if view.sessions.is_empty() {
-        out.push_str("no sessions\n\n");
-    }
-    if !view.mine.is_empty() {
-        out.push_str("OTHER LISTENERS YOU OWN ON THIS HOST\n");
-        host_listener_lines(view.mine.iter().copied(), &mut out, o);
-        out.push('\n');
-    }
-    if !view.other.is_empty() {
-        out.push_str("LISTENERS OF OTHER USERS ON THIS HOST (port and address only)\n");
-        host_listener_lines(view.other.iter().copied(), &mut out, o);
-        out.push('\n');
-    }
-    if !view.policy.is_empty() {
-        out.push_str("SERVER POLICY\n");
-        for p in &view.policy {
-            out.push_str(&format!("  {}\n", policy_line(p)));
-        }
-        out.push('\n');
-    }
-    if answer.truncated {
-        out.push_str(&format!(
-            "(the list is cut at {MAX_PORTS_ROWS} rows: there are more)\n"
-        ));
-    }
-    if !answer.complete {
-        out.push_str("(the answer ended early: some rows may be missing)\n");
-    }
-    if let Some(why) = answer.incomplete {
-        out.push_str(&incomplete_note(why));
-        out.push('\n');
-    }
-    // One blank line between blocks, none at the very end.
-    let trimmed = out.trim_end_matches('\n').len();
-    out.truncate(trimmed);
-    out.push('\n');
-    out
 }
 
 /// The note under an answer whose listeners are not all there. With a timeout or no discovery,

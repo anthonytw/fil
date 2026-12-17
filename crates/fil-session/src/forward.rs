@@ -197,6 +197,11 @@ struct State {
     /// tags match no other run's. Removed once their run has been gone for `orphan_life`
     /// (`linger`, at least 30 s).
     orphaned: HashMap<ForwardId, tokio::time::Instant>,
+    /// Requested `-R` entries whose bind failed here, and when they are removed: nothing will
+    /// ever bind them, and the grace (`failed_request_grace`) lets `fil forward`, which waits
+    /// for the outcome, read the reason first. Removed by id under the lock, so no other forward
+    /// on that port is ever taken for it (DESIGN.md section 7.3).
+    failed_requests: HashMap<ForwardId, tokio::time::Instant>,
     /// `-R` connections `remote_peers = "same-user"` refused, per entry (a count only: whose they
     /// were is never kept).
     peers_refused: HashMap<ForwardId, u32>,
@@ -285,6 +290,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A bind that failed for a reason a retry will not change by itself (not server policy, which
+/// is retried when the policy changes).
+fn failed_bind(state: Option<&ListenState>) -> bool {
+    matches!(state, Some(ListenState::Failed(why)) if *why != BindFailure::Policy)
+}
+
 /// The session's forwards. See the module docs.
 pub(crate) struct Forwards {
     name: SessionName,
@@ -304,6 +315,8 @@ pub(crate) struct Forwards {
     orphan_life: std::time::Duration,
     /// Wakes the sweep of [`State::orphaned`] when it changes.
     sweep_wake: Arc<tokio::sync::Notify>,
+    /// How long a requested `-R` whose bind failed stays ([`State::failed_requests`]).
+    failed_request_grace: std::time::Duration,
     sweeper: Mutex<Option<JoinHandle<()>>>,
     /// Agent requests relayed to the current subscriber, for `fil ports`: new at every fresh
     /// attach, so a takeover never shows the previous client's use as this one's (agent use is
@@ -333,6 +346,7 @@ impl Forwards {
         name: SessionName,
         cfg: MuxConfig,
         withheld_min_life: std::time::Duration,
+        failed_request_grace: std::time::Duration,
         agent_socket: Option<PathBuf>,
         policy: Arc<dyn ServerPolicy>,
         remote_peers: RemotePeers,
@@ -356,6 +370,7 @@ impl Forwards {
             refused: VecDeque::new(),
             agent_refused: None,
             orphaned: HashMap::new(),
+            failed_requests: HashMap::new(),
             peers_refused: HashMap::new(),
         }));
         #[cfg(feature = "test-hooks")]
@@ -383,6 +398,7 @@ impl Forwards {
             agent_counts: Mutex::new(Arc::new(RequestCounts::default())),
             orphan_life,
             sweep_wake: Arc::new(tokio::sync::Notify::new()),
+            failed_request_grace,
             sweeper: Mutex::new(None),
             me: me.clone(),
             #[cfg(feature = "test-hooks")]
@@ -551,6 +567,16 @@ impl Forwards {
                             st.rebind.insert(e.id);
                         } else {
                             st.rebind.remove(&e.id);
+                        }
+                        // A request the policy now allows but whose bind fails goes like one
+                        // that failed at its add.
+                        if e.origin == Origin::Request
+                            && failed_bind(after.as_ref())
+                            && !st.failed_requests.contains_key(&e.id)
+                        {
+                            let due = tokio::time::Instant::now() + self.failed_request_grace;
+                            st.failed_requests.insert(e.id, due);
+                            self.sweep_wake.notify_one();
                         }
                         // A retry that failed as before is not news to the client.
                         if after != before {
@@ -846,6 +872,11 @@ impl Forwards {
                 Ok(added) => {
                     let id = added.id();
                     self.install(&mut st, added, None);
+                    if failed_bind(st.listen.get(&id)) {
+                        let due = tokio::time::Instant::now() + self.failed_request_grace;
+                        st.failed_requests.insert(id, due);
+                        self.sweep_wake.notify_one();
+                    }
                     ForwardResult::Added(id)
                 }
                 Err(why) => {
@@ -938,6 +969,7 @@ impl Forwards {
             st.peers_refused.remove(&old);
             st.rebind.remove(&old);
             st.orphaned.remove(&old);
+            st.failed_requests.remove(&old);
             self.tell(st, MuxMsg::ForwardGone { id: old });
         }
         let e = st.table.get(id).cloned().expect("just added");
@@ -1035,9 +1067,26 @@ impl Forwards {
             debug!("a withheld forward outlived its run; removed");
             self.remove(&mut st, id);
         }
+        let failed: Vec<ForwardId> = st
+            .failed_requests
+            .iter()
+            .filter(|(_, at)| now >= **at)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in failed {
+            // Bound since (a rebind), or refused by policy, which is retried when it changes:
+            // kept.
+            if failed_bind(st.listen.get(&id)) {
+                debug!("a requested remote forward whose bind failed; removed");
+                self.remove(&mut st, id);
+            } else {
+                st.failed_requests.remove(&id);
+            }
+        }
         st.orphaned
             .values()
             .map(|since| *since + self.orphan_life)
+            .chain(st.failed_requests.values().copied())
             .min()
     }
 
@@ -1054,6 +1103,7 @@ impl Forwards {
         st.socks_refused.remove(&id);
         st.rebind.remove(&id);
         st.orphaned.remove(&id);
+        st.failed_requests.remove(&id);
         // Its open connections run until they close; then it has nothing left to count.
         self.ep.forget_stats(id);
         self.tell(st, MuxMsg::ForwardGone { id });

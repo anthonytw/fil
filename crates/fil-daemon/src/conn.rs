@@ -546,6 +546,7 @@ impl Inner {
         let mut q = PortsQuery::new(sessions, focus, self.cfg.ports_probe);
         q.probe_other = probe_other || self.cfg.ports_probe_other;
         q.policy = self.host.policy.lines();
+        q.probe_cache = Some(self.host.probes.clone());
         crate::ports::ports(q).await.into_responses()
     }
 }

@@ -709,6 +709,67 @@ async fn a_remote_rebind_that_failed_after_a_policy_change_is_tried_again() {
     h.kill(WAIT).await;
 }
 
+/// The same, for an entry the host asked for (`fil forward`): once its rebind fails for a
+/// reason other than policy, the daemon removes it after the grace, as one whose bind failed at
+/// its add (audit 2026-12-17). While only the policy refuses it, it stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_requested_remote_whose_rebind_fails_after_a_policy_change_goes() {
+    let host = Host::new("rebind-req");
+    host.sshd("Port 22\n");
+    let scratch = Scratch::new();
+    let mut cfg = sh_config(&scratch, "s", "cat");
+    cfg.policy = host.policy();
+    cfg.failed_request_grace = Duration::from_millis(200);
+    let h = spawn_plain(cfg).await;
+    let a = FwdClient::attach(&h, key(1), "laptop").await;
+    // A fixed port (a `-R 0` would just get another one at the rebind).
+    let fixed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let spec = ForwardSpec::new(
+        ForwardKind::Remote,
+        BindAddr::Loopback,
+        fixed,
+        Some(tgt(5432)),
+    )
+    .unwrap();
+    let id = match h.forward(ForwardOp::Add(spec)) {
+        ForwardResult::Added(id) => id,
+        other => panic!("request add: {other:?}"),
+    };
+    let row = |h: &fil_session::SessionHandle| h.forward_rows().into_iter().find(|r| r.id == id);
+    let port = loop {
+        if let Some(ListenState::Listening { port }) = row(&h).and_then(|r| r.listen) {
+            break port.get();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    host.sshd("AllowTcpForwarding local\n");
+    let mut b = FwdClient::attach(&h, key(2), "desk").await;
+    until("closed by policy", || {
+        row(&h).and_then(|r| r.listen) == Some(ListenState::Failed(BindFailure::Policy))
+    })
+    .await;
+    // Refused by policy only: it stays past the grace.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(row(&h).is_some(), "a policy refusal was removed");
+    let end = Instant::now() + WAIT;
+    let _squat = loop {
+        match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(l) => break l,
+            Err(e) => assert!(Instant::now() < end, "the port stays taken: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    host.sshd("Port 22\n");
+    b.reconnect(&h).await;
+    until("the failed request is removed", || row(&h).is_none()).await;
+    drop(a);
+    h.kill(WAIT).await;
+}
+
 /// A policy change while the subscriber stays attached and its link stays up: the `-R`
 /// listener closes once the read is in, and is bound again once a read allows it, with no
 /// link change in between.

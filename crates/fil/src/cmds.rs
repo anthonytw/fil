@@ -433,14 +433,11 @@ enum ForwardOutcome {
     /// The entry is gone: the client turned it down (the user said no, did not answer in time,
     /// or its rules refuse it), or could not bind its port on the client's machine.
     Gone,
-    /// The bind failed (a `-R` on the host; a `-L` or `-D` until the client removes it).
-    /// `request`: the entry is a management request's (`Origin::Request`), which this command
-    /// may clean up. An add equal to the client's own forward is answered with that entry
-    /// (`Added::Existing`), and that one is never removed from here.
-    Failed {
-        why: fil_proto::mux::BindFailure,
-        request: bool,
-    },
+    /// The bind failed (a `-R` on the host; a `-L` or `-D` on the client's machine). This command
+    /// removes nothing: the client removes a request's `-L` or `-D`, and the daemon a request's
+    /// `-R` a few seconds later, by id (DESIGN.md section 7.3). A removal by port from here could
+    /// take another forward of the user's on that port.
+    Failed { why: fil_proto::mux::BindFailure },
     /// No client is attached: the next one to attach asks.
     NoClient,
     /// Still waiting for the client.
@@ -463,10 +460,7 @@ fn forward_outcome(
         return ForwardOutcome::Gone;
     };
     match (&f.listen, f.consented) {
-        (Some(ListenState::Failed(why)), _) => ForwardOutcome::Failed {
-            why: *why,
-            request: f.origin == fil_proto::mux::Origin::Request,
-        },
+        (Some(ListenState::Failed(why)), _) => ForwardOutcome::Failed { why: *why },
         // A `-R` listens on the host before the client consents; it counts once it has.
         (Some(ListenState::Listening { .. }), true) => ForwardOutcome::Listening,
         _ if !attached => ForwardOutcome::NoClient,
@@ -504,7 +498,7 @@ async fn forward_and_wait(
     spec: fil_proto::mux::ForwardSpec,
     config: &Config,
 ) -> u8 {
-    use fil_proto::msg::{ForwardOp, ForwardResult};
+    use fil_proto::msg::ForwardResult;
     let flag = crate::forward_spec::format_flag(&spec);
     let request = Request::Forward {
         session: session.clone(),
@@ -567,24 +561,19 @@ async fn forward_and_wait(
                 );
                 return FAILED;
             }
-            ForwardOutcome::Failed { why, request } => {
-                // Nothing will listen: a request's entry goes, so it does not linger in `fil
-                // ports`. Only a request's, and only by a port it names: removal is by port
-                // (the wire has no removal by id), and a `-R 0` names none.
-                if request && spec.port() != 0 {
-                    let remove = Request::Forward {
-                        session: session.clone(),
-                        op: ForwardOp::Remove {
-                            kind: Some(spec.kind()),
-                            port: spec.port(),
-                        },
-                    };
-                    let _ = single_quiet(remove, config).await;
+            ForwardOutcome::Failed { why } => {
+                if why == fil_proto::mux::BindFailure::Policy {
+                    // Kept: it is set up if the policy allows it later.
+                    eprintln!(
+                        "fil: {flag} is refused by server policy for now; it stays and is set up if the policy allows it later{}",
+                        rm_hint(&spec)
+                    );
+                } else {
+                    eprintln!(
+                        "fil: {flag} was not set up: {}",
+                        crate::ports_view::bind_failure_text(why)
+                    );
                 }
-                eprintln!(
-                    "fil: {flag} was not set up: {}",
-                    crate::ports_view::bind_failure_text(why)
-                );
                 return FAILED;
             }
             ForwardOutcome::NoClient => {
@@ -597,8 +586,8 @@ async fn forward_and_wait(
         }
         if tokio::time::Instant::now() >= deadline {
             eprintln!(
-                "fil: {flag} is still waiting for the client on your machine to confirm it (it may yet be asked, or a `fil -N` or remote_requests = \"deny\" holds it for the next client); `fil forward --rm {}` removes it",
-                spec.port()
+                "fil: {flag} is still waiting for the client on your machine to confirm it (it may yet be asked, or a `fil -N` or remote_requests = \"deny\" holds it for the next client){}",
+                rm_hint(&spec)
             );
             return FAILED;
         }
@@ -610,14 +599,18 @@ async fn forward_and_wait(
     }
 }
 
-/// A request whose answer is not shown (a clean-up).
-async fn single_quiet(request: Request, config: &Config) -> Option<Response> {
-    let route = route_for(&request);
-    let conn = connect(&Place::Here, config, route.as_ref()).await.ok()?;
-    let how = ask_routed(&Place::Here, route);
-    let answer = mgmt::ask_one_with(&conn.link, request, &how).await.ok();
-    conn.finish().await;
-    answer.map(|(r, _)| r)
+/// `; \`fil forward --rm -R 8080\` removes it`, naming the kind so that no other forward on the
+/// port is meant; none for a `-R 0`, whose port the host picks (`fil ports` shows it).
+fn rm_hint(spec: &fil_proto::mux::ForwardSpec) -> String {
+    if spec.port() == 0 {
+        "; `fil ports` shows it and the port to remove it by".to_string()
+    } else {
+        format!(
+            "; `fil forward --rm {} {}` removes it",
+            spec.kind().flag(),
+            spec.port()
+        )
+    }
 }
 
 /// The daemon a request goes to: the one that holds the session it names (DESIGN.md section
@@ -1280,8 +1273,7 @@ mod tests {
             assert_eq!(
                 forward_outcome(&failed, id),
                 ForwardOutcome::Failed {
-                    why: BindFailure::AddrInUse,
-                    request: true
+                    why: BindFailure::AddrInUse
                 }
             );
             // An add equal to the client's own forward is answered with that entry: its failure
@@ -1299,8 +1291,7 @@ mod tests {
             assert_eq!(
                 forward_outcome(&own, id),
                 ForwardOutcome::Failed {
-                    why: BindFailure::AddrInUse,
-                    request: false
+                    why: BindFailure::AddrInUse
                 }
             );
             // Nobody attached to ask.

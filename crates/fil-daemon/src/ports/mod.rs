@@ -57,7 +57,7 @@ use fil_proto::msg::{
 use fil_proto::mux::{ForwardKind, ListenState, Target, TargetHost};
 
 pub use attribute::{Membership, ProcRoot, ScanLimits};
-pub use probe::{LIMITS, ProbeLimits, ProbeMode};
+pub use probe::{LIMITS, ProbeCache, ProbeLimits, ProbeMode};
 
 /// One session, as the daemon knows it.
 #[derive(Clone, Debug)]
@@ -101,6 +101,8 @@ pub struct PortsQuery {
     pub daemon_pid: Option<u32>,
     /// What to say about the host's server policy (DESIGN.md section 11.2), before the rest.
     pub policy: Vec<PolicyLine>,
+    /// The daemon's recent probe answers ([`probe::ProbeCache`]); `None` probes every time.
+    pub probe_cache: Option<std::sync::Arc<probe::ProbeCache>>,
 }
 
 impl PortsQuery {
@@ -119,6 +121,7 @@ impl PortsQuery {
             scan: ScanLimits::default(),
             daemon_pid: Some(std::process::id()),
             policy: Vec::new(),
+            probe_cache: None,
         }
     }
 }
@@ -775,7 +778,8 @@ pub async fn ports(q: PortsQuery) -> Answer {
         .map(|s| s.addr)
         .filter(|a| seen.insert(*a))
         .collect();
-    let found = probe::probe_all(&addrs, q.probe, q.probe_limits).await;
+    let found =
+        probe::probe_all_cached(&addrs, q.probe, q.probe_limits, q.probe_cache.as_deref()).await;
     let by_addr: HashMap<SocketAddr, _> = addrs.into_iter().zip(found).collect();
     for s in slots {
         let p = by_addr.get(&s.addr).cloned().flatten();

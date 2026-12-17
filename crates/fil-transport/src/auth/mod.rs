@@ -249,17 +249,22 @@ mod kx_negotiation {
         let key = ClientKey::generate().unwrap();
         registry.register(key.public_key().clone());
 
-        let server_cfg = server_tls_with(
-            provider(server_hybrid),
-            SingleCertAndKey::from(identity.certified_key()),
-            Arc::new(RegisteredClientVerifier::new(registry)),
-        )
+        // fil's side is built by the public functions the daemon and the client use, so a change
+        // of their provider fails here (audit 2026-12-17 B-01); the side from before by hand.
+        let resolver = SingleCertAndKey::from(identity.certified_key());
+        let client_verifier = Arc::new(RegisteredClientVerifier::new(registry));
+        let server_cfg = if server_hybrid {
+            server_tls(resolver, client_verifier)
+        } else {
+            server_tls_with(provider(false), resolver, client_verifier)
+        }
         .unwrap();
-        let client_cfg = client_tls_with(
-            provider(client_hybrid),
-            Arc::new(PinnedServerVerifier::new(identity.fingerprint())),
-            Some(&key),
-        )
+        let server_verifier = Arc::new(PinnedServerVerifier::new(identity.fingerprint()));
+        let client_cfg = if client_hybrid {
+            client_tls(server_verifier, Some(&key))
+        } else {
+            client_tls_with(provider(false), server_verifier, Some(&key))
+        }
         .unwrap();
 
         let name = rustls::pki_types::ServerName::try_from(SERVER_NAME).unwrap();

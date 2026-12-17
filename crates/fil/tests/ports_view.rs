@@ -586,9 +586,11 @@ fn times_follow_the_zone_and_name_the_day_when_it_is_not_today() {
             current_session: None,
         },
     );
-    assert!(
-        text.contains("main   attached from laptop since 10:12")
-            || text.contains("main  attached from laptop since 10:12"),
+    // The session's own line, under the title.
+    let line = text.lines().nth(1).unwrap_or_default();
+    assert_eq!(
+        line.split_whitespace().collect::<Vec<_>>(),
+        ["main", "attached", "from", "laptop", "since", "10:12"],
         "{text}"
     );
     assert!(text.contains("since 2023-11-13 10:12"), "{text}");
@@ -860,15 +862,24 @@ fn a_forward_with_no_session_row_still_shows_under_its_session() {
 fn ipv6_is_bracketed_once_in_the_table() {
     let text = render_text(&answer(fixed_rows()), &opts(Some("devbox")));
     assert!(!text.contains("[["), "{text}");
-    for want in [
-        "localhost:9443 ",
-        "[2001:db8::1]:443",
-        "[::1]:3000 ",
-        "127.0.0.1:9100",
-        "[2001:db8::2]:8444 ",
-        "[::1]:8443 ",
+    // Each row: your machine's end, the arrow of its direction, the host's end, in that order.
+    for (here, arrow, there) in [
+        ("localhost:9443", "━━▶", "[2001:db8::1]:443"),
+        ("[::1]:3000", "◀━━", "127.0.0.1:9100"),
+        ("[2001:db8::2]:8444", "━━▶", "web.example.net:80"),
+        ("[::1]:8443", "━━▶", "web.example.net:443"),
     ] {
-        assert!(text.contains(want), "{want}:\n{text}");
+        let row = text
+            .lines()
+            .find(|l| l.contains(&format!(" {here} ")))
+            .unwrap_or_else(|| panic!("{here}:\n{text}"));
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        let at = |c: &str| cells.iter().position(|x| *x == c);
+        let (h, a, t) = (at(here), at(arrow), at(there));
+        assert!(
+            h.is_some() && h.map(|h| h + 1) == a && a.map(|a| a + 1) == t,
+            "{row}"
+        );
     }
 }
 
@@ -1070,7 +1081,9 @@ fn refused_socks_connections_are_a_count_on_the_d_row() {
         text.contains("⚠ policy refused 3 SOCKS connections (latest: PermitOpen"),
         "{text}"
     );
-    assert!(!text.contains("refused by server policy:"), "{text}");
+    // The entry itself is not refused: it listens.
+    let row = text.lines().find(|l| l.contains(" -D ")).unwrap();
+    assert!(row.contains("● listening") && !row.contains('✖'), "{row}");
     let json = render_json(&a, &opts(None));
     assert!(json.contains("\"socks_refused\": {"), "{json}");
     assert!(json.contains("\"count\": 3"), "{json}");
@@ -1096,7 +1109,7 @@ fn a_target_whose_owner_is_unknown_says_so() {
         PortsRow::Forward(f),
     ]);
     let text = render_text(&a, &opts(None));
-    assert!(text.contains("owner unknown"), "{text}");
+    assert!(text.contains("owner unknown (scan incomplete)"), "{text}");
     assert!(render_json(&a, &opts(None)).contains("\"target_unknown\": true"));
 }
 

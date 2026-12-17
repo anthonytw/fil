@@ -765,7 +765,9 @@ pub async fn ports(target: Target, json: bool, probe_other: bool, config: &Confi
         session: focus.clone(),
         probe_other,
     };
-    let route = route_for(&request);
+    // Inside a session, its own daemon (of the build that holds it), focused or not: the table
+    // asks it for every session, so the one marked is always there.
+    let route = route_for(&request).or_else(|| current.clone().map(RouteTo::Session));
     let conn = match connect(&place, config, route.as_ref()).await {
         Ok(c) => c,
         Err(code) => return code,

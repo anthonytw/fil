@@ -515,7 +515,9 @@ fn forward_notes(f: &ForwardRow, o: &ViewOptions<'_>) -> (String, bool) {
             warn = true;
             notes.push("⚠ another user's listener holds this target".to_string());
         }
-        ForwardKind::Local if f.target_unknown => notes.push("owner unknown".to_string()),
+        ForwardKind::Local if f.target_unknown => {
+            notes.push("owner unknown (scan incomplete)".to_string())
+        }
         ForwardKind::Local => {
             if let Some(p) = &f.owner {
                 notes.push(process(p));
@@ -537,7 +539,6 @@ fn forward_notes(f: &ForwardRow, o: &ViewOptions<'_>) -> (String, bool) {
     }
     match (&f.listen, &f.policy) {
         (_, Some(r)) => notes.push(format!("server policy: {r}")),
-        (Some(ListenState::Failed(BindFailure::Policy)), None) => {}
         (Some(ListenState::Failed(why)), None) => {
             let side = match bind_side {
                 Side::Laptop => "on your machine",
@@ -570,7 +571,11 @@ fn forward_notes(f: &ForwardRow, o: &ViewOptions<'_>) -> (String, bool) {
         notes.push("⚠ reachable from the network".to_string());
     }
     if f.peers_refused > 0 {
-        notes.push(format!("{} refused: not your user", f.peers_refused));
+        notes.push(format!(
+            "{} connection{} refused: not your user (remote_peers = same-user)",
+            f.peers_refused,
+            if f.peers_refused == 1 { "" } else { "s" }
+        ));
     }
     if let Some(s) = &f.socks_refused {
         warn = true;

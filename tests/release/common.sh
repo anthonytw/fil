@@ -337,8 +337,9 @@ release_docker_mode() {
 
 # release_docker_ready: fails, saying what to do, unless a container can be run (rdocker's way).
 release_docker_ready() {
-  local vm=${FIL_VM:-fil} lima=${FIL_LIMACTL:-limactl} st
-  if [ "$(release_docker_mode)" = local ]; then
+  local vm=${FIL_VM:-fil} lima=${FIL_LIMACTL:-limactl} st mode
+  mode=$(release_docker_mode) || exit 1
+  if [ "$mode" = local ]; then
     command -v "${FIL_DOCKER:-docker}" > /dev/null && "${FIL_DOCKER:-docker}" info > /dev/null 2>&1 \
       || die "Docker is needed and is not running"
     return 0
@@ -350,12 +351,13 @@ release_docker_ready() {
     || die "Docker cannot be reached in VM $vm as your user: limactl stop $vm && limactl start $vm (docs/dev/vm.md)"
 }
 
-# rdocker [--as-me] [-v HOST:PATH[:ro]]... -- ARGS...: `docker run ARGS` with those mounts (HOST a
-# file or a directory), on the Docker of release_docker_mode. --as-me runs the container as the user
-# that owns the files it writes: the caller locally, the VM's user in the VM (whose files are then
-# copied back to the caller). The status is the container's.
+# rdocker [--as-me] [-v HOST:PATH[:ro]]... -- ARGS...: `docker run ARGS` with those mounts, on the
+# Docker of release_docker_mode. A read-only mount is a file or a directory; a writable one is a
+# directory, and needs --as-me, which runs the container as the user that owns the files it writes:
+# the caller locally, the VM's user in the VM (who can then copy them back to the caller, and remove
+# the scratch copy; files a container's root wrote could be neither). The status is the container's.
 rdocker() {
-  local me=0 n=0 spec host rest ctr opt i rc vt vm=${FIL_VM:-fil} lima=${FIL_LIMACTL:-limactl}
+  local me=0 n=0 spec host rest ctr opt i rc vt mode vm=${FIL_VM:-fil} lima=${FIL_LIMACTL:-limactl}
   local -a hosts ctrs opts vols tflags
   while [ $# -gt 0 ]; do
     case $1 in
@@ -374,7 +376,16 @@ rdocker() {
       *) die "rdocker: unknown option $1" ;;
     esac
   done
-  if [ "$(release_docker_mode)" = local ]; then
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    if [ "${opts[i]}" != ro ]; then
+      [ -d "${hosts[i]}" ] || die "rdocker: a writable mount is a directory, not ${hosts[i]}"
+      [ "$me" = 1 ] || die "rdocker: a writable mount (${hosts[i]}) needs --as-me"
+    fi
+    i=$((i + 1))
+  done
+  mode=$(release_docker_mode) || exit 1
+  if [ "$mode" = local ]; then
     vols=()
     i=0
     while [ "$i" -lt "$n" ]; do
@@ -415,7 +426,7 @@ rdocker() {
   "$lima" shell --workdir / "$vm" -- bash -c 'a=(); while IFS= read -r -d "" w; do a+=("$w"); done < "$1/args"; [ "$2" = 0 ] || a=("${a[0]}" --user "$(id -u):$(id -g)" "${a[@]:1}"); docker "${a[@]}"' bash "$vt" "$me" < /dev/null || rc=$?
   i=0
   while [ "$i" -lt "$n" ]; do
-    if [ "$rc" = 0 ] && [ -d "${hosts[i]}" ] && [ "${opts[i]}" != ro ]; then
+    if [ "$rc" = 0 ] && [ "${opts[i]}" != ro ]; then
       "$lima" shell --workdir / "$vm" -- tar -C "$vt/m$i" -cf - . < /dev/null | tar -xpf - -C "${hosts[i]}" \
         || { rc=1; echo "rdocker: cannot copy ${ctrs[i]} back from VM $vm" >&2; }
     fi

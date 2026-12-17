@@ -1517,13 +1517,21 @@ printf '%s\n' --user "$(id -u):$(id -g)" > "$rd/want-head"
 # shellcheck disable=SC2016
 printf '%s\n' --rm --network none img sh -c 'echo "a b" "$x" '"'"'q'"'" > "$rd/want-tail"
 expect_pass "...the arguments arrive word for word (quotes, \$, spaces), --user first" sh -c 'head -n 2 "$1/args" | cmp - "$1/want-head" && tail -n 7 "$1/args" | cmp - "$1/want-tail"' sh "$rd"
-expect_pass "...and the VM's scratch directory is removed" sh -c 'd=$(grep -m 1 -oE "/tmp/fil-rdocker\.[^/]+" "$1/log"); test -n "$d" && ! test -e "$d"' sh "$rd"
+# the scratch directory: the one the container's mounts were in (not mktemp's template)
+rd_scratch_gone() { local d; d=$(grep -E "^mount /tmp/fil-rdocker\.[^/]+/" "$rd/log" | tail -n 1 | sed -E 's|^mount (/tmp/fil-rdocker\.[^/]+)/.*|\1|'); [ -n "$d" ] && case $d in *XXXXXX) false ;; esac && ! [ -e "$d" ]; }
+expect_pass "...and the VM's scratch directory is removed" rd_scratch_gone
 if command -v xattr > /dev/null 2>&1; then
   expect_pass "...and the Mac's extended attribute did not travel" sh -c 'xattr -p org.fil.selftest "$1/stage/fil-x/README.md" && ! xattr -p org.fil.selftest "$1/out/fil-x/README.md"' sh "$rd"
 fi
 rm -rf "$rd/out" && mkdir "$rd/out"
-expect_fail "rdocker in the VM: a failed container fails the call" rdv env FAKE_RUN_FAIL=1 bash -c 'source "$1/common.sh"; shift; rdocker "$@"' sh "$RELEASE_DIR" -v "$rd/stage:/stage:ro" -v "$rd/out:/out" -- img
-expect_pass "...and copies nothing back" sh -c 'test -z "$(ls -A "$1/out")"' sh "$rd"
+: > "$rd/log"
+rdv env FAKE_RUN_FAIL=1 bash -c 'source "$1/common.sh"; shift; rdocker "$@"' sh "$RELEASE_DIR" --as-me -v "$rd/stage:/stage:ro" -v "$rd/out:/out" -- img > /dev/null 2>&1 && st=0 || st=$?
+expect_pass "rdocker in the VM: a failed container fails the call with the container's status" test "$st" = 7
+expect_pass "...copies nothing back" sh -c 'test -z "$(ls -A "$1/out")"' sh "$rd"
+expect_pass "...and removes the scratch directory" rd_scratch_gone
+expect_fail "rdocker: a writable mount without --as-me is refused (its root-owned files could not come back)" rdrun -v "$rd/out:/out" -- img
+expect_fail "rdocker: a writable file mount is refused" rdrun --as-me -v "$rd/stage/fil-x/README.md:/x" -- img
+expect_fail "rdocker: an unknown FIL_RELEASE_DOCKER stops the call" rdv env FIL_RELEASE_DOCKER=elsewhere bash -c 'source "$1/common.sh"; shift; rdocker "$@"; echo went-on' sh "$RELEASE_DIR" -v "$rd/stage:/stage:ro" -- img
 expect_pass "rdocker in the VM: a file mount is copied as a file" sh -c 'env PATH="$1/bin:$PATH" RD_LOG="$1/log" RD_ARGS="$1/args" FIL_RELEASE_DOCKER=vm FIL_VM=fil-stub FIL_LIMACTL="$1/bin/limactl" bash -c "source \"$2/common.sh\"; rdocker -v \"$1/stage/fil-x/bin/fil:/pkg/fil:ro\" -- img" && grep -qE "^mount /tmp/fil-rdocker\.[^/]+/m0/f:/pkg/fil:ro$" "$1/log"' sh "$rd" "$RELEASE_DIR"
 expect_fail "rdocker: a mount that does not exist is refused" rdrun -v "$rd/nothing:/x" -- img
 expect_fail "release_docker_ready: the VM stopped is refused" rdv env FAKE_VM_STATUS=Stopped bash -c 'source "$1/common.sh"; release_docker_ready' sh "$RELEASE_DIR"

@@ -28,14 +28,14 @@
 #   4. the install test (Docker, on a Mac the Linux VM's: common.sh, rdocker; the pinned Debian and
 #      Fedora images of install-packages.sh, no network): apt and dnf install fil from the trees as file:// repositories with every signature
 #      check on, `fil --version` names VERSION, and the package is removed again.
-# Nothing is uploaded or published. FIL_GPG, FIL_PACKAGE_KEY_FILE, FIL_DOCKER, FIL_RELEASE_DOCKER and FIL_RELEASE_ROOT are test-only
+# Nothing is uploaded or published. FIL_GPG, FIL_PACKAGE_KEY_FILE, FIL_DOCKER, FIL_RELEASE_DOCKER, FIL_LIMACTL and FIL_RELEASE_ROOT are test-only
 # overrides, refused unless the self-test's FIL_RELEASE_SELFTEST=1 is set.
 set -euo pipefail
 # shellcheck source=tests/release/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 if [ "${FIL_RELEASE_SELFTEST:-}" != 1 ]; then
-  for v in FIL_GPG FIL_PACKAGE_KEY_FILE FIL_DOCKER FIL_RELEASE_DOCKER FIL_RELEASE_ROOT; do
+  for v in FIL_GPG FIL_PACKAGE_KEY_FILE FIL_DOCKER FIL_RELEASE_DOCKER FIL_LIMACTL FIL_RELEASE_ROOT; do
     [ -z "${!v:-}" ] || die "STOP: $v is set (a test-only override): unset it (only the self-test sets it, with FIL_RELEASE_SELFTEST=1)"
   done
 fi

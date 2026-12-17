@@ -49,6 +49,7 @@
 //! A port that accepts and says nothing recognisable is [`ProbeKind::Unknown`]; one that refuses
 //! has no probe.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,7 +61,7 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout_at};
 
 /// `ports.probe` in `daemon.toml`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ProbeMode {
     /// No probe at all.
     Off,
@@ -116,9 +117,90 @@ pub async fn probe_all(
     mode: ProbeMode,
     limits: ProbeLimits,
 ) -> Vec<Option<Probe>> {
+    probe_all_cached(addrs, mode, limits, None).await
+}
+
+/// How long a probe's answer is reused: `fil forward`, waiting for an outcome, asks for the
+/// session's rows every 0.5 s, and each answer would otherwise connect to every `-L` target and
+/// session listener again (audit 2026-12-17 C-02). A label at most this old is fine.
+pub const CACHE_TTL: Duration = Duration::from_secs(3);
+/// The most answers kept: a few answers' worth of rows.
+const CACHE_CAP: usize = 1024;
+
+/// Recent probe answers, by address and mode, shared by the daemon's `fil ports` answers. Memory
+/// only, never logged (what a probe returns is user data, DESIGN.md section 11.1), and an entry
+/// is at most [`CACHE_TTL`] old. A listener that restarts on the same address keeps its old
+/// label until then.
+type Answers = HashMap<(SocketAddr, ProbeMode), (Instant, Option<Probe>)>;
+
+#[derive(Debug, Default)]
+pub struct ProbeCache {
+    entries: std::sync::Mutex<Answers>,
+}
+
+impl ProbeCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Answers> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn get(&self, addr: SocketAddr, mode: ProbeMode, now: Instant) -> Option<Option<Probe>> {
+        self.lock()
+            .get(&(addr, mode))
+            .filter(|(at, _)| now.saturating_duration_since(*at) < CACHE_TTL)
+            .map(|(_, p)| p.clone())
+    }
+
+    fn put(&self, addr: SocketAddr, mode: ProbeMode, now: Instant, probe: Option<Probe>) {
+        let mut map = self.lock();
+        map.retain(|_, (at, _)| now.saturating_duration_since(*at) < CACHE_TTL);
+        if map.len() < CACHE_CAP {
+            map.insert((addr, mode), (now, probe));
+        }
+    }
+}
+
+/// [`probe_all`], answering from `cache` what it probed less than [`CACHE_TTL`] ago and
+/// keeping what it probes now. A port that was not reached in time is not kept.
+pub async fn probe_all_cached(
+    addrs: &[SocketAddr],
+    mode: ProbeMode,
+    limits: ProbeLimits,
+    cache: Option<&ProbeCache>,
+) -> Vec<Option<Probe>> {
     let mut out = vec![None; addrs.len()];
     if mode == ProbeMode::Off || addrs.is_empty() {
         return out;
+    }
+    let now = Instant::now();
+    let mut todo: Vec<(usize, SocketAddr)> = Vec::new();
+    for (i, &addr) in addrs.iter().enumerate() {
+        match cache.and_then(|c| c.get(addr, mode, now)) {
+            Some(p) => out[i] = p,
+            None => todo.push((i, addr)),
+        }
+    }
+    let fresh: Vec<SocketAddr> = todo.iter().map(|(_, a)| *a).collect();
+    let (found, reached) = probe_fresh(&fresh, mode, limits).await;
+    for (((i, addr), p), done) in todo.into_iter().zip(found).zip(reached) {
+        if done && let Some(c) = cache {
+            c.put(addr, mode, now, p.clone());
+        }
+        out[i] = p;
+    }
+    out
+}
+
+/// Probes each of `addrs`; with each answer, whether the port's probe finished (a port not
+/// reached in time has `false`, and is not cached).
+async fn probe_fresh(
+    addrs: &[SocketAddr],
+    mode: ProbeMode,
+    limits: ProbeLimits,
+) -> (Vec<Option<Probe>>, Vec<bool>) {
+    let mut out = vec![None; addrs.len()];
+    let mut reached = vec![false; addrs.len()];
+    if addrs.is_empty() {
+        return (out, reached);
     }
     let overall = Instant::now() + limits.total;
     let permits = Arc::new(Semaphore::new(limits.parallel.max(1)));
@@ -140,11 +222,12 @@ pub async fn probe_all(
         while let Some(r) = tasks.join_next().await {
             if let Ok((i, p)) = r {
                 out[i] = p;
+                reached[i] = true;
             }
         }
     })
     .await;
-    out
+    (out, reached)
 }
 
 /// How long a new connection is watched for a server that speaks first.
@@ -640,6 +723,28 @@ mod tests {
         assert_eq!(p.label.unwrap().as_str(), "Vite + React");
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(s.requests.lock().unwrap()[0].starts_with("GET / HTTP/1.1\r\n"));
+    }
+
+    /// Answers in quick succession (a waiting `fil forward` asks every 0.5 s) probe a port once:
+    /// the second comes from the cache, and a port that never answered in time is tried again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_recent_answer_is_reused_and_connects_nothing() {
+        let s = server(Behaviour::Http).await;
+        let cache = ProbeCache::default();
+        let first = probe_all_cached(&[s.addr], ProbeMode::Head, LIMITS, Some(&cache)).await;
+        assert!(first[0].is_some());
+        assert_eq!(s.accepted.load(Ordering::SeqCst), 1);
+        for _ in 0..5 {
+            let again = probe_all_cached(&[s.addr], ProbeMode::Head, LIMITS, Some(&cache)).await;
+            assert_eq!(again, first);
+        }
+        assert_eq!(s.accepted.load(Ordering::SeqCst), 1, "probed again");
+        // Another mode is another answer.
+        let _ = probe_all_cached(&[s.addr], ProbeMode::Full, LIMITS, Some(&cache)).await;
+        assert_eq!(s.accepted.load(Ordering::SeqCst), 2);
+        // Without a cache, every answer probes.
+        let _ = probe_all(&[s.addr], ProbeMode::Head, LIMITS).await;
+        assert_eq!(s.accepted.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

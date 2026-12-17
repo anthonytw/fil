@@ -97,6 +97,10 @@ pub struct SessionConfig {
     /// says (DESIGN.md section 7.2): [`WITHHELD_MIN_LIFE`] unless a test lowers it. Not a user
     /// setting.
     pub withheld_min_life: Duration,
+    /// How long a requested `-R` whose bind failed stays in the table before the daemon removes
+    /// it (DESIGN.md section 7.3): [`FAILED_REQUEST_GRACE`] unless a test lowers it. Not a user
+    /// setting.
+    pub failed_request_grace: Duration,
     /// The host's server policy (DESIGN.md section 11.2): what forwards and agent relay it
     /// allows. Default: everything ([`crate::policy::AllowAll`]); the daemon sets its mirror.
     pub policy: Arc<dyn crate::policy::ServerPolicy>,
@@ -111,6 +115,10 @@ pub struct SessionConfig {
 /// and bound again, with a window in which another user could take the port). So the clock is
 /// never shorter than this.
 pub const WITHHELD_MIN_LIFE: Duration = Duration::from_secs(30);
+
+/// How long a requested `-R` whose bind failed stays in the table: long enough for `fil
+/// forward`, which looks every 0.5 s, to read why it failed. Nothing will ever bind it.
+pub const FAILED_REQUEST_GRACE: Duration = Duration::from_secs(5);
 
 impl SessionConfig {
     pub fn new(name: SessionName, term: TermName, size: TermSize, incarnation: u128) -> Self {
@@ -136,6 +144,7 @@ impl SessionConfig {
             max_queued_input: 4 * 1024 * 1024,
             forward: MuxConfig::default(),
             withheld_min_life: WITHHELD_MIN_LIFE,
+            failed_request_grace: FAILED_REQUEST_GRACE,
             policy: crate::policy::AllowAll::arc(),
             remote_peers: crate::peers::RemotePeers::Any,
         }

@@ -1,0 +1,18 @@
+# The OSV scan's counterpart of deny.toml's [advisories] ignore list (audit.yml): the same ids, for
+# the same reasons, gone with them. osv-scanner reads the osv-scanner.toml beside each lockfile;
+# tests/terminals/exporter/osv-scanner.toml is the same list for the exporter's lock.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0649"
+ignoreUntil = 2026-12-28
+reason = "serde_json 1.0.154; fil only serializes JSON (deny.toml). Remove with the deny.toml entry when serde_json 1.0.157 passes the dependency age rule (2026-12-21)."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0650"
+ignoreUntil = 2026-12-28
+reason = "serde_json 1.0.154; fil only serializes JSON (deny.toml). Remove with the deny.toml entry when serde_json 1.0.157 passes the dependency age rule (2026-12-21)."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0659"
+ignoreUntil = 2026-12-28
+reason = "serde_json 1.0.154; fil only serializes JSON (deny.toml). Remove with the deny.toml entry when serde_json 1.0.157 passes the dependency age rule (2026-12-21)."

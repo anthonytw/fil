@@ -4,11 +4,15 @@ All notable changes to fil. The format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- **Post-quantum key exchange for direct mode.** The QUIC transport now offers the hybrid X25519MLKEM768 first, so recorded traffic stays private even against a future quantum computer, when both ends run fil 1.1 or later. With a fil 1.0 peer on either side the link uses X25519 as before, with no extra round trip and no message. The ClientHello is now two Initial packets. The ssh pipe gets the same from OpenSSH's own default where both ssh ends are 9.0 or later.
+
 ### Changed
 - `fil ports` is one table of every session's forwards, with a symbol and a word for each state (`● listening`, `◌ waiting`, `? confirm`, `✖ port in use`, ...), colored on a terminal (not with `NO_COLOR`, `TERM=dumb` or a pipe), and short notes in place of a line of prose per row. Inside a session it now lists every session's forwards, marking its own with `▶` (before, only its own, so another session's forwards were missing); `--json` there still lists only its own. The note "not started from a fil session" is gone, and other users' listeners are a count.
+- **A forward that `fil forward` asked for and the client turned down is removed** from the session: answered no, not answered within 30 seconds, or refused by the client's rules, and also one that cannot listen on your machine (its port in use, a privileged port, an address it does not have). `fil ports` no longer lists such a forward as "not confirmed at this client yet" with no way to confirm it. A `fil -N` tunnel, which cannot ask, and `remote_requests = "deny"` still leave it for the next client. A new attach asks again about each request, and one turned down then is removed too.
+- **Inside a session, `fil forward -L/-R/-D` waits for the answer** (up to 40 seconds) and says how it went, with exit status 0 when the forward is listening (or no client is attached yet) and 1 when it was turned down, its port is taken, or nobody answered. A requested `-R` that cannot listen on the host is removed by the daemon a few seconds later (one refused by server policy stays, for when the policy allows it); `fil forward` itself never removes anything, so none of your other forwards on that port can go with it. The daemon reuses a probe's answer for 3 seconds, so the wait does not probe the session's ports over and over. Before, it returned at once with "added", whatever happened next.
 
-- **A forward that `fil forward` asked for and the client turned down is removed** from the session: answered no, not answered within 30 seconds, or refused by the client's rules, and also one whose port is already in use on your machine. `fil ports` no longer lists such a forward as "not confirmed at this client yet" with no way to confirm it. A `fil -N` tunnel, which cannot ask, and `remote_requests = "deny"` still leave it for the next client. A new attach asks again about each request, and one turned down then is removed too.
-- **Inside a session, `fil forward -L/-R/-D` waits for the answer** (up to 40 seconds) and says how it went, with exit status 0 when the forward is listening (or no client is attached yet) and 1 when it was turned down, its port is taken, or nobody answered. A `-R` whose port is taken on the host is removed instead of staying in the list. Before, it returned at once with "added", whatever happened next.
 
 ## [1.0.0] - 2026-11-15
 

@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use common::*;
 use fil_proto::msg::{AttachRefusal, ExitStatus, ForwardOp, ForwardResult};
 use fil_proto::mux::{
-    BindAddr, ForwardId, ForwardKind, ForwardRefusal, ForwardSpec, ListenState, MuxMsg, OpenKind,
-    Origin, Target, TargetHost,
+    BindAddr, BindFailure, ForwardId, ForwardKind, ForwardRefusal, ForwardSpec, ListenState,
+    MuxMsg, OpenKind, Origin, Target, TargetHost,
 };
 use fil_session::ServeEnd;
 use fil_transport::Link;
@@ -767,6 +767,64 @@ async fn a_remote_target_beyond_loopback_stays_with_its_client() {
 /// 7.2): a takeover keeps A's withheld `-R 0` and its port, a take-back within `linger` adopts it
 /// on that port, and once A's run has been gone for `linger` the daemon removes it and closes
 /// its listener. So re-runs (each with its own tags) do not pile up entries.
+/// A requested `-R` whose bind fails is removed by the daemon, by id, after its grace, and
+/// nothing else is: here the user's own `-R 0` holds the port the request names (audit
+/// 2026-12-17 C-01: `fil forward` used to remove by port, which could take the user's own entry
+/// once the request had gone). A request that binds stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_requested_remote_whose_bind_failed_goes_by_id_and_nothing_else() {
+    let s = Scratch::new();
+    let mut cfg = cat(&s, "failed-request");
+    cfg.failed_request_grace = Duration::from_millis(300);
+    let h = spawn_plain(cfg).await;
+    let mut c = FwdClient::attach(&h, key(1), "laptop").await;
+    let own_spec =
+        ForwardSpec::new(ForwardKind::Remote, BindAddr::Loopback, 0, Some(tgt(5432))).unwrap();
+    let own = add(&mut c, own_spec).await;
+    let q = bound_port(&c, own, 0).await;
+    let present = |id: ForwardId| h.forward_rows().iter().any(|r| r.id == id);
+
+    // A request on the port the user's own entry holds: its bind fails at once.
+    let rid = match h.forward(ForwardOp::Add(remote(q, 5432))) {
+        ForwardResult::Added(id) => id,
+        other => panic!("request add: {other:?}"),
+    };
+    let row = h.forward_rows().into_iter().find(|r| r.id == rid).unwrap();
+    assert!(
+        matches!(
+            row.listen,
+            Some(ListenState::Failed(BindFailure::AddrInUse))
+        ),
+        "{row:?}"
+    );
+    // Within the grace it is still there, so `fil forward` can read why.
+    assert!(present(rid));
+    let end = Instant::now() + WAIT;
+    while present(rid) {
+        assert!(Instant::now() < end, "the failed request was not removed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    c.wait_table("ForwardGone for the request", |m| {
+        matches!(m, MuxMsg::ForwardGone { id } if *id == rid).then_some(())
+    })
+    .await;
+    // The user's own entry and its port stay.
+    assert!(present(own), "the user's own -R 0 was removed");
+    assert!(
+        !c.table()
+            .iter()
+            .any(|m| matches!(m, MuxMsg::ForwardGone { id } if *id == own))
+    );
+
+    // A request that binds is never swept.
+    let ok = match h.forward(ForwardOp::Add(remote(0, 5432))) {
+        ForwardResult::Added(id) => id,
+        other => panic!("request add: {other:?}"),
+    };
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(present(ok));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_withheld_entry_outlives_its_run_by_linger() {
     let linger = Duration::from_millis(400);

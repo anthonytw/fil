@@ -134,6 +134,7 @@ impl SessionHandle {
             name.clone(),
             config.forward.clone(),
             config.withheld_min_life,
+            config.failed_request_grace,
             agent_socket.clone(),
             config.policy.clone(),
             config.remote_peers.clone(),

@@ -139,6 +139,9 @@ pub(crate) struct Host {
     /// The host's server policy, shared by every session (DESIGN.md section 11.2).
     pub(crate) policy: Arc<fil_session::policy::Policy>,
     bindings: Mutex<HashMap<TransportKey, Binding>>,
+    /// Recent `fil ports` probe answers, shared by every connection (a waiting `fil forward`
+    /// asks every 0.5 s).
+    pub(crate) probes: Arc<crate::ports::ProbeCache>,
 }
 
 impl Host {
@@ -896,6 +899,7 @@ impl Daemon {
             direct: Mutex::new(direct),
             policy: Arc::new(policy),
             bindings: Mutex::default(),
+            probes: Arc::default(),
         });
         let (busy, _) = watch::channel(0);
         let inner = Arc::new(Inner {
@@ -2377,6 +2381,7 @@ mod tests {
                 fil_session::policy::PolicySources::none(),
             )),
             bindings: Mutex::default(),
+            probes: Arc::default(),
         }
     }
 

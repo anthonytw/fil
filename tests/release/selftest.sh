@@ -1537,8 +1537,8 @@ expect_fail "rdocker: a mount that does not exist is refused" rdrun -v "$rd/noth
 expect_fail "release_docker_ready: the VM stopped is refused" rdv env FAKE_VM_STATUS=Stopped bash -c 'source "$1/common.sh"; release_docker_ready' sh "$RELEASE_DIR"
 cp "$tmp/out.log" "$rd/ready.log"
 expect_pass "...saying to start it" grep -q "limactl start fil-stub" "$rd/ready.log"
-expect_pass "release_docker_mode: a Mac uses the VM, Linux its own Docker" sh -c 'source "$1/common.sh"; m=$(release_docker_mode); if [ "$(uname -s)" = Darwin ]; then test "$m" = vm; else test "$m" = local; fi' sh "$RELEASE_DIR"
-expect_fail "FIL_RELEASE_DOCKER is a test-only override (the preflight refuses it)" sh -c 'source "$1/common.sh"; case " $TEST_OVERRIDES " in *" FIL_RELEASE_DOCKER "*) exit 1 ;; esac' sh "$RELEASE_DIR"
+expect_pass "release_docker_mode: a Mac uses the VM, Linux its own Docker" bash -c 'source "$1/common.sh"; m=$(release_docker_mode); if [ "$(uname -s)" = Darwin ]; then test "$m" = vm; else test "$m" = local; fi' sh "$RELEASE_DIR"
+expect_fail "FIL_RELEASE_DOCKER is a test-only override (the preflight refuses it)" bash -c 'source "$1/common.sh"; case " $TEST_OVERRIDES " in *" FIL_RELEASE_DOCKER "*) exit 1 ;; esac' sh "$RELEASE_DIR"
 
 # ============================================================== macOS signing (sign-macos.sh, verify-macos.sh, macho_norm.py)
 section "macOS signing"

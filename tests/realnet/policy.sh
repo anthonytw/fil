@@ -95,7 +95,10 @@ p_sshd_no_tcp_forwarding() {
 
   # The client's own -R from the command line: refused at its add, listed by `fil ports`.
   out=$(client_exec_on x fil ports srv pol 2>&1) || fail "fil ports: $out"
-  [[ $out == *'REFUSED BY SERVER POLICY'* && $out == *'19410'*': AllowTcpForwarding no (/etc/ssh/sshd_config:1)'* ]] \
+  # Its row in the REFUSED BY SERVER POLICY section (up to the next blank line): the spec, then
+  # the setting, on one line.
+  sed -n '/REFUSED BY SERVER POLICY/,/^$/p' <<<"$out" \
+    | grep -q '19410.*AllowTcpForwarding no (/etc/ssh/sshd_config:1)' \
     || fail "fil ports does not list the refused -R with its setting: $out"
   ok "fil ports lists the refused -R"
   if nsx "$NS_S" ss -Hltn 'sport = :19410' | grep -q .; then

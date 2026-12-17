@@ -99,7 +99,7 @@ f_fwd_same_user() {
   note "other_user=$(grep -a -E '^IN_END=' "$d/other.out" | cut -d= -f2)"
 
   # `fil ports`: a count on the -R row, and nothing about who.
-  local want='1 connection refused: not from your user on the host (remote_peers = same-user)' i
+  local want='1 connection refused: not your user (remote_peers = same-user)' i
   for ((i = 0; i < 30; i++)); do
     out=$(client_exec_on x fil ports srv peers 2>&1) || fail "fil ports: $out"
     [[ $out == *"$want"* ]] && break

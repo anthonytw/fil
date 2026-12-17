@@ -320,13 +320,118 @@ rewrite_sums() {
   )
 }
 
+# ---- Docker (docs/m4/release.md section 9.3). On Linux (CI, and the rebuild inside the VM) the
+# release scripts run containers on the machine's own Docker; on a Mac, on the Linux VM's (FIL_VM,
+# default fil; docs/dev/vm.md), so the Mac needs no Docker. The VM mounts nothing of the Mac's, so a
+# mount's files are copied into a scratch directory of the VM first, and a writable mount's are
+# copied back after the run. The copy in leaves out the Mac's extended attributes and AppleDouble
+# files (COPYFILE_DISABLE and the --no-* flags), which would otherwise land in a packed archive.
+# FIL_RELEASE_DOCKER (local or vm) is test-only: the self-test takes each way on any machine.
+release_docker_mode() {
+  case ${FIL_RELEASE_DOCKER:-} in
+    local | vm) echo "$FIL_RELEASE_DOCKER" ;;
+    '') if [ "$(uname -s)" = Darwin ]; then echo vm; else echo local; fi ;;
+    *) die "FIL_RELEASE_DOCKER is local or vm, not '$FIL_RELEASE_DOCKER'" ;;
+  esac
+}
+
+# release_docker_ready: fails, saying what to do, unless a container can be run (rdocker's way).
+release_docker_ready() {
+  local vm=${FIL_VM:-fil} lima=${FIL_LIMACTL:-limactl} st
+  if [ "$(release_docker_mode)" = local ]; then
+    command -v "${FIL_DOCKER:-docker}" > /dev/null && "${FIL_DOCKER:-docker}" info > /dev/null 2>&1 \
+      || die "Docker is needed and is not running"
+    return 0
+  fi
+  command -v "$lima" > /dev/null || die "limactl not found: on a Mac the containers run in the Linux VM (docs/dev/vm.md)"
+  st=$("$lima" list --format '{{.Status}}' "$vm" 2> /dev/null || true)
+  [ "$st" = Running ] || die "Lima instance '$vm' is ${st:-missing}, not Running: limactl start $vm (the containers run there)"
+  "$lima" shell --workdir / "$vm" -- docker info > /dev/null 2>&1 \
+    || die "Docker cannot be reached in VM $vm as your user: limactl stop $vm && limactl start $vm (docs/dev/vm.md)"
+}
+
+# rdocker [--as-me] [-v HOST:PATH[:ro]]... -- ARGS...: `docker run ARGS` with those mounts (HOST a
+# file or a directory), on the Docker of release_docker_mode. --as-me runs the container as the user
+# that owns the files it writes: the caller locally, the VM's user in the VM (whose files are then
+# copied back to the caller). The status is the container's.
+rdocker() {
+  local me=0 n=0 spec host rest ctr opt i rc vt vm=${FIL_VM:-fil} lima=${FIL_LIMACTL:-limactl}
+  local -a hosts ctrs opts vols tflags
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --as-me) me=1; shift ;;
+      -v)
+        spec=$2 host=${2%%:*} rest=${2#*:}
+        ctr=${rest%%:*} opt=''
+        [ "$rest" = "$ctr" ] || opt=${rest#*:}
+        [ -n "$host" ] && [ -n "$ctr" ] && [ "$spec" != "$host" ] || die "rdocker: -v HOST:PATH[:ro], not '$spec'"
+        case $opt in '' | ro) ;; *) die "rdocker: the mount option is ro or none, not '$opt'" ;; esac
+        [ -e "$host" ] || die "rdocker: no $host to mount"
+        hosts[n]=$host ctrs[n]=$ctr opts[n]=$opt n=$((n + 1))
+        shift 2
+        ;;
+      --) shift; break ;;
+      *) die "rdocker: unknown option $1" ;;
+    esac
+  done
+  if [ "$(release_docker_mode)" = local ]; then
+    vols=()
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      vols+=(-v "${hosts[i]}:${ctrs[i]}${opts[i]:+:${opts[i]}}")
+      i=$((i + 1))
+    done
+    [ "$me" = 0 ] || vols+=(--user "$(id -u):$(id -g)")
+    "${FIL_DOCKER:-docker}" run ${vols[@]+"${vols[@]}"} "$@"
+    return
+  fi
+  vt=$("$lima" shell --workdir / "$vm" -- mktemp -d /tmp/fil-rdocker.XXXXXX < /dev/null | tr -d '\r' | tail -n 1)
+  case $vt in /tmp/fil-rdocker.*) ;; *) die "rdocker: cannot make a scratch directory in VM $vm" ;; esac
+  # The Mac's tar is bsdtar, with flags of its own for the Mac's metadata; GNU tar has the others.
+  tflags=(--no-xattrs --no-acls)
+  case $(tar --version 2> /dev/null | head -n 1) in *bsdtar*) tflags+=(--no-mac-metadata --no-fflags) ;; esac
+  vols=()
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    if [ -d "${hosts[i]}" ]; then
+      (cd "${hosts[i]}" && COPYFILE_DISABLE=1 tar "${tflags[@]}" -cf - .) \
+        | "$lima" shell --workdir / "$vm" -- sh -c 'mkdir "$1" && tar -xpf - -C "$1"' sh "$vt/m$i" \
+        || { "$lima" shell --workdir / "$vm" -- rm -rf "$vt" < /dev/null; die "rdocker: cannot copy ${hosts[i]} into VM $vm"; }
+      vols+=(-v "$vt/m$i:${ctrs[i]}${opts[i]:+:${opts[i]}}")
+    else
+      "$lima" shell --workdir / "$vm" -- sh -c 'mkdir "$1" && cat > "$1/f" && chmod "$2" "$1/f"' sh "$vt/m$i" "$(if [ -x "${hosts[i]}" ]; then echo 755; else echo 644; fi)" < "${hosts[i]}" \
+        || { "$lima" shell --workdir / "$vm" -- rm -rf "$vt" < /dev/null; die "rdocker: cannot copy ${hosts[i]} into VM $vm"; }
+      vols+=(-v "$vt/m$i/f:${ctrs[i]}${opts[i]:+:${opts[i]}}")
+    fi
+    i=$((i + 1))
+  done
+  # The arguments go over as NUL-separated words in a file, not through the VM's shell, so that
+  # nothing in them (a script with quotes, a $) is parsed on the way.
+  printf '%s\0' run ${vols[@]+"${vols[@]}"} "$@" \
+    | "$lima" shell --workdir / "$vm" -- sh -c 'cat > "$1/args"' sh "$vt" \
+    || { "$lima" shell --workdir / "$vm" -- rm -rf "$vt" < /dev/null; die "rdocker: cannot copy the arguments into VM $vm"; }
+  rc=0
+  # shellcheck disable=SC2016 # expanded in the VM
+  "$lima" shell --workdir / "$vm" -- bash -c 'a=(); while IFS= read -r -d "" w; do a+=("$w"); done < "$1/args"; [ "$2" = 0 ] || a=("${a[0]}" --user "$(id -u):$(id -g)" "${a[@]:1}"); docker "${a[@]}"' bash "$vt" "$me" < /dev/null || rc=$?
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    if [ "$rc" = 0 ] && [ -d "${hosts[i]}" ] && [ "${opts[i]}" != ro ]; then
+      "$lima" shell --workdir / "$vm" -- tar -C "$vt/m$i" -cf - . < /dev/null | tar -xpf - -C "${hosts[i]}" \
+        || { rc=1; echo "rdocker: cannot copy ${ctrs[i]} back from VM $vm" >&2; }
+    fi
+    i=$((i + 1))
+  done
+  "$lima" shell --workdir / "$vm" -- rm -rf "$vt" < /dev/null || true
+  return "$rc"
+}
+
 # pack_archives STAGE OUT: every directory fil-* of STAGE becomes OUT/<dir>.tar.gz, with the recipe of
 # section 4.4 and the GNU tar and gzip of the digest-pinned x86_64 image, never the host's. The
 # stage is mounted read-only and the container has no network; the files it writes belong to the
 # caller. SOURCE_DATE_EPOCH must be set. package.sh packs the release with it, and the owner's
 # macOS signing (sign-macos.sh) repacks the macOS archive with it, so that the two are packed
-# exactly alike. FIL_RELEASE_PACK_CMD is test-only (the self-test has no Docker): a command run as
-# `$FIL_RELEASE_PACK_CMD STAGE OUT` in its place.
+# exactly alike (on a Mac in the VM's Docker: rdocker). FIL_RELEASE_PACK_CMD is test-only (the
+# self-test has no Docker): a command run as `$FIL_RELEASE_PACK_CMD STAGE OUT` in its place.
 pack_archives() {
   local stage=$1 out=$2 image
   [ -d "$stage" ] && [ -d "$out" ] || die "pack_archives: $stage and $out must be directories"
@@ -338,11 +443,9 @@ pack_archives() {
   fi
   image=$(tools_image)
   [ -n "$image" ] || die "Cross.toml has no x86_64 image"
-  command -v docker > /dev/null && docker info > /dev/null 2>&1 || die "Docker is needed (the archives are packed by the GNU tar and gzip of a pinned image) and is not running"
-  docker run --rm --platform linux/amd64 --network none \
-    --user "$(id -u):$(id -g)" \
-    -e SOURCE_DATE_EPOCH -e LC_ALL=C \
-    -v "$stage:/stage:ro" -v "$out:/out" \
+  release_docker_ready
+  rdocker --as-me -v "$stage:/stage:ro" -v "$out:/out" -- --rm --platform linux/amd64 --network none \
+    -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" -e LC_ALL=C \
     "$image" sh -ec '
       tar --version | head -n 1 >&2
       gzip --version | head -n 1 >&2
@@ -400,7 +503,7 @@ dev_id_requirement() {
 # outside the self-test). A script that adds an override adds it here.
 TEST_OVERRIDES="FIL_RELEASE_VERIFY FIL_NOTARYTOOL FIL_CODESIGN FIL_DITTO FIL_RELEASE_PACK_CMD FIL_RELEASE_SIGNERS FIL_GH FIL_MACOS_TEAM_ID FIL_RELEASE_ROOT
   FIL_GATE_GH FIL_GPG FIL_RPMSIGN FIL_RPMKEYS FIL_PACKAGE_KEY_FILE FIL_RELEASE_REPO_URL FIL_PUBLISH_CARGO FIL_PUBLISH_CURL FIL_RESERVE_CARGO FIL_RESERVE_CURL
-  FIL_DOCKER FIL_LIMACTL FIL_SSH FIL_SECURITY FIL_CARGO FIL_CRATES_CURL FIL_DF FIL_SSH_ADD FIL_GPG_PRESET FIL_RELEASE_TTY FIL_RELEASE_LOCK_HOLD
+  FIL_DOCKER FIL_RELEASE_DOCKER FIL_LIMACTL FIL_SSH FIL_SECURITY FIL_CARGO FIL_CRATES_CURL FIL_DF FIL_SSH_ADD FIL_GPG_PRESET FIL_RELEASE_TTY FIL_RELEASE_LOCK_HOLD
   FIL_SIGN_MACOS FIL_SIGN_PACKAGES FIL_RELEASE_KEYS FIL_RELEASE_POLL FIL_BREW FIL_RELEASE_SHARED FIL_ENTRY_CHECK_STOP FIL_RELEASE_GITHUB_STANDIN FIL_RELEASE_SELFTEST"
 
 # The owner's Developer ID (sign-macos.sh, release-preflight.sh); FIL_CODESIGN_IDENTITY names another.

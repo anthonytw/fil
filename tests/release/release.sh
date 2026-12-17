@@ -1180,7 +1180,7 @@ known_fix() {
       elif log_has 'docker\.sock.*permission denied|permission denied.*docker\.sock'; then
         echo "add yourself to the VM's docker group: limactl shell $m sudo usermod -aG docker \$USER, then limactl stop $m && limactl start $m"
       elif log_has 'Cannot connect to the Docker daemon|docker daemon running'; then
-        echo "start Docker (on the Mac: open -a Docker; in the VM: limactl shell $m sudo systemctl start docker)"
+        echo "start Docker in the VM: limactl shell $m sudo systemctl start docker"
       elif log_has 'FAILED: do not sign|released [0-9a-f]*, rebuilt|STOP: '; then
         case $1 in
           dry-verify) echo "STOP: do NOT tag. The dry run did not verify (a rebuild that differs is a reproducibility bug, not a flake); keep the log and send it to the coordinator. The fix is a new release commit" ;;
@@ -1216,7 +1216,11 @@ known_fix() {
       fi
       ;;
     sign-macos)
-      if log_has 'errSecInternalComponent|user interaction is not allowed|keychain.*locked'; then
+      if log_has "Lima instance .* not Running|limactl not found"; then
+        echo "limactl start $m (the repack runs in the VM's Docker; nothing was signed yet)"
+      elif log_has 'Docker cannot be reached in VM'; then
+        echo "limactl stop $m && limactl start $m (the VM's docker group), then run it again"
+      elif log_has 'errSecInternalComponent|user interaction is not allowed|keychain.*locked'; then
         echo "unlock the login keychain (security unlock-keychain), then run it again"
       elif log_has '"status": "(Invalid|Rejected)"|status: (Invalid|Rejected)'; then
         echo "Apple rejected the notarization (its log is in target/release-verify/$V/macsign-logs); nothing was uploaded: send it to the coordinator"
@@ -1801,7 +1805,7 @@ act_sign_macos() {
   # --redo sign-macos signs and notarizes again (the script wants --force for a signed release)
   ! in_redo sign-macos || a+=(--force)
   log "signing and notarizing the macOS binary (sign-macos.sh; Apple's verdict takes minutes)"
-  run_step_cmd "sign-macos $V" env FIL_RELEASE_KEY="$RELEASE_PUB" "$SIGN_MACOS" "$V" --repo "$repo" ${a[@]+"${a[@]}"}
+  run_step_cmd "sign-macos $V" env FIL_RELEASE_KEY="$RELEASE_PUB" FIL_VM="${vm:-${FIL_VM:-fil}}" "$SIGN_MACOS" "$V" --repo "$repo" ${a[@]+"${a[@]}"}
 }
 act_sign_packages() {
   step_log sign-packages

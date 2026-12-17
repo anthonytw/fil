@@ -8,7 +8,7 @@ fil runs on macOS and Linux (x86_64 and aarch64) as the client, and on Linux as 
 
 | Channel | Command | What you get |
 |---|---|---|
-| The installer | `curl -fsSL https://github.com/anthonytw/fil/releases/download/v1.0.0/fil-install.sh \| sh -s -- --version 1.0.0` (below) | the client in `~/.local/bin` and the Linux programs `fil install` uploads, checked against the signed release; no root |
+| The installer | `curl -fsSL https://github.com/anthonytw/fil/releases/download/v1.1.0/fil-install.sh \| sh -s -- --version 1.1.0` (below) | the client in `~/.local/bin` and the Linux programs `fil install` uploads, checked against the signed release; no root |
 | GitHub Releases | download, check, unpack (below) | the client, the Linux programs `fil install` uploads, man pages and completions |
 | Homebrew (macOS, Linux) | `brew install anthonytw/tap/fil` | the same archive |
 | Debian, Ubuntu | `sudo apt install ./fil_<version>_amd64.deb` (or `_arm64`) | the same files under `/usr` |
@@ -27,7 +27,7 @@ Every release carries `fil-install.sh`, a short POSIX shell script that needs no
 The one-liner, for the current release:
 
 ```sh
-curl -fsSL https://github.com/anthonytw/fil/releases/download/v1.0.0/fil-install.sh | sh -s -- --version 1.0.0
+curl -fsSL https://github.com/anthonytw/fil/releases/download/v1.1.0/fil-install.sh | sh -s -- --version 1.1.0
 ```
 
 It names the version twice on purpose. The URL is that release's own copy of the script, which nobody can change once the release is published, and `--version` makes the script fetch that release's `SHA256SUMS`. Without `--version` it takes whatever release is marked as the latest, and it accepts any release the key ever signed, an older one included: a mirror (`FIL_RELEASE_URL`) or a changed "latest" could hand you an old version that way. The signature check proves who built what you install, not that it is the newest. A `curl | sh` runs the script before anything is checked, so for the one-liner the trust is in GitHub: its HTTPS and the repository's settings that keep anyone but the owner from making a release or changing one. The form below lets you read the script first.

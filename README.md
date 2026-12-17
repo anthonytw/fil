@@ -22,7 +22,7 @@ sudo apt install ./fil_<version>_amd64.deb  # Debian, Ubuntu (from a GitHub Rele
 cargo install --locked fil-shell            # from source; the crate is fil-shell, the command is fil
 ```
 
-There is also an installer that checks the release's signature before it installs anything (`curl -fsSL https://github.com/anthonytw/fil/releases/download/v1.0.0/fil-install.sh | sh -s -- --version 1.0.0`, no root), and fil's own apt and dnf repositories. Fedora, Arch, Nix, the release archives and how to check them are in the [install guide](docs/user/install.md). fil goes on the host too: `fil install HOST` puts it there over your ssh login, or the first `fil HOST` offers to.
+There is also an installer that checks the release's signature before it installs anything (`curl -fsSL https://github.com/anthonytw/fil/releases/download/v1.1.0/fil-install.sh | sh -s -- --version 1.1.0`, no root), and fil's own apt and dnf repositories. Fedora, Arch, Nix, the release archives and how to check them are in the [install guide](docs/user/install.md). fil goes on the host too: `fil install HOST` puts it there over your ssh login, or the first `fil HOST` offers to.
 
 ## Quick start
 

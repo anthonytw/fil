@@ -2304,6 +2304,11 @@ impl FakeFwd {
         }
     }
 
+    /// Every `RemoveForward` the client sent, in order.
+    pub fn removed(&self) -> Vec<ForwardId> {
+        self.st.lock().unwrap().removed.clone()
+    }
+
     pub fn consents(&self) -> Vec<(ForwardId, bool)> {
         self.st.lock().unwrap().consents.clone()
     }

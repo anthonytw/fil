@@ -57,7 +57,7 @@ use fil_proto::ChannelId;
 use fil_proto::msg::ControlMsg;
 use fil_proto::mux::{
     BindFailure, CloseReason, ForwardId, ForwardKind, ForwardRefusal, ForwardSpec, ListenState,
-    MuxMsg, OpenFailure, OpenKind, Side, TableError,
+    MuxMsg, OpenFailure, OpenKind, Origin, Side, TableError,
 };
 use fil_transport::{Link, LinkError, LinkState};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -339,6 +339,23 @@ impl ForwardHandle {
             id: q.id,
             token: q.token,
             yes,
+            keep: false,
+        });
+    }
+
+    /// Nobody is there to answer (`-N`): the question is answered no, and an entry the host
+    /// asked for stays in the session's table for the next client (DESIGN.md section 7.3),
+    /// where a "no" from the user, or no answer in time, removes it.
+    pub(crate) fn cannot_ask(&self, q: &Question) {
+        if q.agent {
+            self.answer(q, false);
+            return;
+        }
+        let _ = self.to_manager.send(ToManager::Answer {
+            id: q.id,
+            token: q.token,
+            yes: false,
+            keep: true,
         });
     }
 
@@ -374,6 +391,8 @@ enum ToManager {
         id: ForwardId,
         token: u64,
         yes: bool,
+        /// A "no" that keeps the host's entry: nobody could be asked (`-N`).
+        keep: bool,
     },
     /// A link was attached (any: a fresh attach, a reconnect, a swap).
     Attached,
@@ -826,6 +845,8 @@ enum State {
 struct Other {
     /// The copy shown to the user: what a grant uses.
     spec: ForwardSpec,
+    /// A management request (`fil forward`), or an entry another client's run added.
+    origin: Origin,
     state: State,
     port: Option<u16>,
     /// The question asked about it (`Asking`): only an answer to this one counts.
@@ -833,9 +854,10 @@ struct Other {
 }
 
 impl Other {
-    fn new(spec: ForwardSpec, state: State) -> Self {
+    fn new(spec: ForwardSpec, origin: Origin, state: State) -> Self {
         Self {
             spec,
+            origin,
             state,
             port: None,
             token: 0,
@@ -971,7 +993,12 @@ impl<L: Link> Manager<L> {
                         self.fresh();
                         let _ = done.send(());
                     }
-                    Some(ToManager::Answer { id, token, yes }) => self.on_answer(id, token, yes),
+                    Some(ToManager::Answer {
+                        id,
+                        token,
+                        yes,
+                        keep,
+                    }) => self.on_answer(id, token, yes, keep),
                     Some(ToManager::Attached) => self.attached(),
                     Some(ToManager::Suspend) => self.suspend(),
                 },
@@ -1074,7 +1101,7 @@ impl<L: Link> Manager<L> {
 
     /// The user's answer, under the same rule as [`Manager::on_event`]: none counts once a
     /// fresh attach has begun (its questions are moot, and new ones follow).
-    fn on_answer(&mut self, id: ForwardId, token: u64, yes: bool) {
+    fn on_answer(&mut self, id: ForwardId, token: u64, yes: bool, keep: bool) {
         let gate = self.epoch_lock.clone();
         let _g = lock(&gate);
         if self.ep.epoch() != self.epoch || self.suspended {
@@ -1082,7 +1109,7 @@ impl<L: Link> Manager<L> {
             return;
         }
         self.dirty = true;
-        self.answer(id, token, yes);
+        self.answer(id, token, yes, keep);
     }
 
     /// The session went to another machine and the user is asked whether to take it back. The
@@ -1232,9 +1259,9 @@ impl<L: Link> Manager<L> {
             MuxMsg::Forward {
                 id,
                 spec,
+                origin,
                 req: None,
-                ..
-            } => self.other(id, spec),
+            } => self.other(id, spec, origin),
             MuxMsg::ForwardRefused { req, why } => {
                 if let Some(i) = self.own.iter().position(|o| o.req == Some(req)) {
                     self.own[i].req = None;
@@ -1379,7 +1406,7 @@ impl<L: Link> Manager<L> {
     }
 
     /// An entry the run did not name: a management request, or one left by another client.
-    fn other(&mut self, id: ForwardId, spec: ForwardSpec) {
+    fn other(&mut self, id: ForwardId, spec: ForwardSpec, origin: Origin) {
         if self.entries.contains_key(&id) || self.own_index(id).is_some() {
             // Ids are never reused: a restatement, not a new entry.
             return;
@@ -1415,7 +1442,8 @@ impl<L: Link> Manager<L> {
         });
         self.dirty = true;
         if mine {
-            self.entries.insert(id, Other::new(spec, State::Superseded));
+            self.entries
+                .insert(id, Other::new(spec, origin, State::Superseded));
             return;
         }
         let asking = self
@@ -1435,7 +1463,7 @@ impl<L: Link> Manager<L> {
                 self.next_token += 1;
                 let lines = consent::prompt_lines(&spec);
                 debug!(kind = ?spec.kind(), "asking about a forward from the host");
-                let mut o = Other::new(spec, State::Asking);
+                let mut o = Other::new(spec, origin, State::Asking);
                 o.token = token;
                 self.entries.insert(id, o);
                 self.busy_noted = false;
@@ -1449,7 +1477,15 @@ impl<L: Link> Manager<L> {
             }
             Decision::Refuse(why) => {
                 self.refuse(id, &spec, why);
-                self.entries.insert(id, Other::new(spec, State::Refused));
+                self.entries
+                    .insert(id, Other::new(spec, origin, State::Refused));
+                // Turned down by this run's own rules: a management request goes, so `fil
+                // forward` hears of it and `fil ports` keeps no entry nobody can confirm. Not
+                // for `Busy` (too many at once is not a "no": the next attach asks), nor for an
+                // entry another client's run added (it waits for that run's take-back).
+                if why != consent::Refusal::Busy {
+                    self.drop_request(id);
+                }
             }
         }
     }
@@ -1499,7 +1535,7 @@ impl<L: Link> Manager<L> {
 
     /// The user answered question `token` about `id` (or let it time out: `no`). An answer to
     /// any other question than the one the entry is asked with now does nothing.
-    fn answer(&mut self, id: ForwardId, token: u64, yes: bool) {
+    fn answer(&mut self, id: ForwardId, token: u64, yes: bool, keep: bool) {
         if self.failed {
             return;
         }
@@ -1517,6 +1553,11 @@ impl<L: Link> Manager<L> {
                 accepted: false,
             });
             self.denied();
+            // The user said no, or did not answer in time: a management request goes (only a
+            // `-N`, which cannot ask, leaves it for the next client).
+            if !keep {
+                self.drop_request(id);
+            }
             return;
         }
         o.state = State::Granted;
@@ -1557,8 +1598,27 @@ impl<L: Link> Manager<L> {
                         ListenState::Failed(why)
                     }
                 };
+                let failed = matches!(state, ListenState::Failed(_));
                 self.send(MuxMsg::Listening { id, state });
+                // A management request whose port this machine cannot bind goes, after the
+                // report: a listener that never came up is nothing to keep.
+                if failed {
+                    self.drop_request(id);
+                }
             }
+        }
+    }
+
+    /// Removes a management request (`Origin::Request`) the client will not serve in this run
+    /// from the session's table. An entry another client's run added is left alone.
+    fn drop_request(&mut self, id: ForwardId) {
+        if self
+            .entries
+            .get(&id)
+            .is_some_and(|o| o.origin == Origin::Request)
+        {
+            debug!("a request from the host removed");
+            self.send(MuxMsg::RemoveForward { id });
         }
     }
 
@@ -1850,12 +1910,12 @@ mod tests {
         let mut next = 0u32;
         while m.outbox.is_empty() {
             assert!(next < 1_000_000, "the buffer never filled");
-            m.other(ForwardId(next), rspec(22));
+            m.other(ForwardId(next), rspec(22), Origin::Request);
             next += 1;
         }
         // From here every refusal queues, in order, behind the one that found no room.
         for _ in 0..50 {
-            m.other(ForwardId(next), rspec(22));
+            m.other(ForwardId(next), rspec(22), Origin::Request);
             next += 1;
         }
         assert_eq!(m.outbox.len(), 51);
@@ -1889,11 +1949,11 @@ mod tests {
         let mut next = 0u32;
         while m.outbox.is_empty() {
             assert!(next < 1_000_000, "the buffer never filled");
-            m.other(ForwardId(next), rspec(22));
+            m.other(ForwardId(next), rspec(22), Origin::Request);
             next += 1;
         }
         for _ in 0..50 {
-            m.other(ForwardId(next), rspec(22));
+            m.other(ForwardId(next), rspec(22), Origin::Request);
             next += 1;
         }
         // The bytes the 51 waiting refusals take in the MUX stream, in order.
@@ -1962,7 +2022,7 @@ mod tests {
         let mut next = 0u32;
         while m.outbox.is_empty() {
             assert!(next < 1_000_000, "the buffer never filled");
-            m.other(ForwardId(next), rspec(22));
+            m.other(ForwardId(next), rspec(22), Origin::Request);
             next += 1;
         }
         let wait = std::time::Duration::from_secs(10);
@@ -1989,17 +2049,17 @@ mod tests {
     async fn an_answer_to_an_older_question_grants_nothing() {
         let (mut m, mut rx) = manager();
         let x = ForwardId(7);
-        m.other(x, rspec(8000));
+        m.other(x, rspec(8000), Origin::Request);
         let first = asked(&mut rx).pop().expect("asked");
         // The entry is asked about again under a new question (whatever the host did to get
         // there), with another target.
         let o = m.entries.get_mut(&x).unwrap();
         o.spec = rspec(22);
         o.token = 99;
-        m.answer(x, first.token, true);
+        m.answer(x, first.token, true, false);
         assert_eq!(m.entries[&x].state, State::Asking);
         assert_eq!(lock(&m.grants).target(x), None);
-        m.answer(x, 99, true);
+        m.answer(x, 99, true, false);
         assert!(lock(&m.grants).target(x).is_some());
     }
 
@@ -2008,18 +2068,18 @@ mod tests {
     async fn refusals_close_the_queue() {
         let (mut m, mut rx) = manager();
         for i in 0..MAX_QUESTIONS as u32 {
-            m.other(ForwardId(i), rspec(8000));
+            m.other(ForwardId(i), rspec(8000), Origin::Request);
         }
         let qs = asked(&mut rx);
         assert_eq!(qs.len(), MAX_QUESTIONS);
         for q in &qs[..consent::MAX_DENIALS as usize] {
-            m.answer(q.id, q.token, false);
+            m.answer(q.id, q.token, false, false);
         }
         assert!(
             m.entries.values().all(|o| o.state == State::Refused),
             "a question outlived the rule"
         );
-        m.other(ForwardId(100), rspec(8000));
+        m.other(ForwardId(100), rspec(8000), Origin::Request);
         assert!(asked(&mut rx).is_empty());
     }
 
@@ -2029,16 +2089,16 @@ mod tests {
     async fn past_the_gone_ids_nothing_new_is_taken() {
         let (mut m, mut rx) = manager();
         for i in 0..MAX_GONE as u32 + 10 {
-            m.other(ForwardId(i), rspec(8000));
+            m.other(ForwardId(i), rspec(8000), Origin::Request);
             m.gone(ForwardId(i));
         }
         assert!(!m.failed);
         assert!(m.gone_ids.len() <= MAX_GONE);
         let _ = asked(&mut rx);
-        m.other(ForwardId(1_000_000), rspec(8000));
+        m.other(ForwardId(1_000_000), rspec(8000), Origin::Request);
         assert!(asked(&mut rx).is_empty(), "asked while saturated");
         m.fresh();
-        m.other(ForwardId(2_000_000), rspec(8000));
+        m.other(ForwardId(2_000_000), rspec(8000), Origin::Request);
         assert_eq!(
             asked(&mut rx).len(),
             1,
@@ -2065,7 +2125,7 @@ mod tests {
         let q = asked(&mut rx).pop().expect("asked in its epoch");
         // A fresh attach begins (the reader's `new_epoch`), the manager not told yet.
         m.ep.new_epoch();
-        m.on_answer(x, q.token, true);
+        m.on_answer(x, q.token, true, false);
         assert_eq!(
             lock(&m.grants).target(x),
             None,
@@ -2091,7 +2151,7 @@ mod tests {
     async fn the_entries_kept_are_bounded() {
         let (mut m, _rx) = manager();
         for i in 0..10 * MAX_OTHERS as u32 {
-            m.other(ForwardId(i), rspec(8000));
+            m.other(ForwardId(i), rspec(8000), Origin::Request);
         }
         assert!(m.entries.len() <= MAX_OTHERS);
         for i in 0..10 * MAX_OTHERS as u32 {
@@ -2140,12 +2200,12 @@ mod tests {
         m.gone(x);
         let _ = asked(&mut rx);
         let y = ForwardId(4);
-        m.other(y, rspec_on(9000, 80));
+        m.other(y, rspec_on(9000, 80), Origin::Client);
         assert_eq!(m.entries[&y].state, State::Asking, "kept as superseded");
         assert_eq!(asked(&mut rx).len(), 1);
         // While the own add's answer is on its way, the same entry is that answer's.
         m.own[0].req = Some(1);
-        m.other(ForwardId(5), rspec_on(9000, 80));
+        m.other(ForwardId(5), rspec_on(9000, 80), Origin::Client);
         assert_eq!(m.entries[&ForwardId(5)].state, State::Superseded);
     }
 
@@ -2169,13 +2229,153 @@ mod tests {
             postcard::from_bytes(&[vec![1u8, 0, 0, 1, 1], tag.to_vec()].concat()).unwrap();
         let r9: ForwardSpec =
             postcard::from_bytes(&[vec![1u8, 0, 0xa8, 0x46, 1, 1], tag.to_vec()].concat()).unwrap();
-        m.other(ForwardId(1), l);
-        m.other(ForwardId(2), r0);
-        m.other(ForwardId(3), r9);
+        m.other(ForwardId(1), l, Origin::Client);
+        m.other(ForwardId(2), r0, Origin::Client);
+        m.other(ForwardId(3), r9, Origin::Client);
         for i in 1..=3 {
             assert_eq!(m.entries[&ForwardId(i)].state, State::Refused, "{i}");
         }
         assert!(asked(&mut rx).is_empty());
+    }
+
+    /// Fills the MUX buffer (with refusals of another run's entries, which are kept) until the
+    /// outbox holds something: whatever the manager sends next waits behind it, in order. The
+    /// index of the first such message is returned; [`removed`] and [`refused`] read from it.
+    fn stall(m: &mut Manager<MemLink>, from: u32) -> usize {
+        let mut next = from;
+        while m.outbox.is_empty() {
+            assert!(next < from + 1_000_000, "the buffer never filled");
+            m.other(ForwardId(next), rspec(22), Origin::Client);
+            next += 1;
+        }
+        // The fillers are forgotten, so they take no room from the entries a test adds next.
+        m.entries.retain(|id, _| id.0 < from);
+        m.outbox.len()
+    }
+
+    fn removed(m: &Manager<MemLink>, from: usize) -> Vec<ForwardId> {
+        m.outbox
+            .iter()
+            .skip(from)
+            .filter_map(|msg| match msg {
+                MuxMsg::RemoveForward { id } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn refused(m: &Manager<MemLink>, from: usize) -> Vec<ForwardId> {
+        m.outbox
+            .iter()
+            .skip(from)
+            .filter_map(|msg| match msg {
+                MuxMsg::Consent {
+                    id,
+                    accepted: false,
+                } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A `fil forward` the user says no to, or leaves unanswered (the engine answers no at its
+    /// timeout), is refused and then removed from the session's table: `fil ports` keeps no
+    /// entry nobody can confirm any more, and a waiting `fil forward` hears that it went.
+    #[tokio::test]
+    async fn a_request_turned_down_or_unanswered_is_removed() {
+        let (mut m, mut rx) = manager();
+        let x = ForwardId(1);
+        m.other(x, rspec(8000), Origin::Request);
+        let q = asked(&mut rx).pop().expect("asked");
+        let from = stall(&mut m, 1000);
+        m.answer(x, q.token, false, false);
+        assert_eq!(refused(&m, from), vec![x]);
+        assert_eq!(removed(&m, from), vec![x], "after the refusal");
+    }
+
+    /// A `-N` cannot ask: it refuses, and leaves the entry for the next client (DESIGN.md
+    /// section 7.3). So does a "no" to an entry another client's run added (it waits for that
+    /// run's take-back).
+    #[tokio::test]
+    async fn a_tunnels_refusal_and_another_runs_entry_are_kept() {
+        let (mut m, mut rx) = manager();
+        let (x, y) = (ForwardId(1), ForwardId(2));
+        m.other(x, rspec(8000), Origin::Request);
+        m.other(y, rspec(8001), Origin::Client);
+        let qs = asked(&mut rx);
+        assert_eq!(qs.len(), 2);
+        let from = stall(&mut m, 1000);
+        m.answer(x, qs[0].token, false, true);
+        m.answer(y, qs[1].token, false, false);
+        assert_eq!(refused(&m, from), vec![x, y]);
+        assert!(removed(&m, from).is_empty());
+    }
+
+    /// A request this run's rules turn down without asking goes too; one refused only because
+    /// enough questions are waiting (`Busy`) is not a "no", and stays for the next attach.
+    #[tokio::test]
+    async fn a_request_refused_by_the_rules_goes_but_not_one_refused_for_room() {
+        let (mut m, mut rx) = manager();
+        for i in 0..MAX_QUESTIONS as u32 {
+            m.other(ForwardId(i), rspec(8000 + i as u16), Origin::Request);
+        }
+        assert_eq!(asked(&mut rx).len(), MAX_QUESTIONS);
+        let from = stall(&mut m, 1000);
+        let busy = ForwardId(100);
+        m.other(busy, rspec(9000), Origin::Request);
+        assert_eq!(refused(&m, from), vec![busy]);
+        assert!(removed(&m, from).is_empty(), "busy is not a no");
+
+        let (mut m, _rx) = manager();
+        m.rules = RemoteRequests::Deny;
+        let from = stall(&mut m, 1000);
+        let denied = ForwardId(7);
+        m.other(denied, rspec(8000), Origin::Request);
+        assert_eq!(refused(&m, from), vec![denied]);
+        assert_eq!(removed(&m, from), vec![denied]);
+    }
+
+    /// A request the user allows whose port this machine cannot bind is reported as failed,
+    /// then removed: a listener that never came up is nothing to keep.
+    #[tokio::test]
+    async fn a_request_whose_port_is_taken_here_is_reported_then_removed() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let spec = ForwardSpec::new(
+            ForwardKind::Local,
+            BindAddr::Loopback,
+            port,
+            Some(Target {
+                host: TargetHost::Ip("127.0.0.1".parse().unwrap()),
+                port: std::num::NonZeroU16::new(80).unwrap(),
+            }),
+        )
+        .unwrap();
+        let (mut m, mut rx) = manager();
+        let x = ForwardId(1);
+        m.other(x, spec, Origin::Request);
+        let q = asked(&mut rx).pop().expect("asked");
+        let from = stall(&mut m, 1000);
+        m.answer(x, q.token, true, false);
+        let order: Vec<&MuxMsg> = m
+            .outbox
+            .iter()
+            .skip(from)
+            .filter(|msg| matches!(msg, MuxMsg::Listening { .. } | MuxMsg::RemoveForward { .. }))
+            .collect();
+        assert!(
+            matches!(
+                order.as_slice(),
+                [
+                    MuxMsg::Listening {
+                        state: ListenState::Failed(BindFailure::AddrInUse),
+                        ..
+                    },
+                    MuxMsg::RemoveForward { id }
+                ] if *id == x
+            ),
+            "{order:?}"
+        );
     }
 
     /// An own `-R 0`'s port is said when it first listens, not again for the same port (a

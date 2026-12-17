@@ -58,6 +58,20 @@ fil forward devbox --rm -L 5173   # when a -L and a -R share the port, say which
 
 Inside a session, leave the host out: `fil forward -L 5173` works on this session, which is `$FIL_SESSION`. The attached client **asks you once** before it listens or connects for a forward added this way, since it may have been asked for by a process on the host. `remote_requests` in your config can answer `deny` instead. Some requests are refused **without asking**: a `-L` or `-D` bound beyond loopback, a `-R` bound beyond loopback, and a `-R` to a target beyond loopback. After three requests in a row are refused (answered no, or not answered), every further one in this run is refused without asking. The first few such refusals are still shown on your terminal.
 
+A request the client turns down (you answer no, you do not answer within 30 seconds, or it is refused without asking) is removed from the session, and so is one whose port is already in use on your machine: `fil ports` never lists a forward that nobody can confirm. Only a `fil -N` tunnel, which cannot ask, leaves the request for the next client to attach.
+
+Inside a session, `fil forward -L/-R/-D` waits for the answer (up to 40 seconds) and says how it went, so a script or an agent that runs it knows:
+
+| Outcome | Exit status |
+|---|---|
+| confirmed, and listening | 0 |
+| no client attached: the next one to attach asks | 0 |
+| turned down on your machine, or its port is taken there | 1 |
+| the port is taken on the host (`-R`): the entry is removed | 1 |
+| still not answered after 40 seconds (a `fil -N` holds the session, or its link is down) | 1 |
+
+From your machine (`fil forward devbox -L 5173`) it does not wait: the question is on the terminal in front of you.
+
 ## `fil ports`
 
 ```sh

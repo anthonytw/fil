@@ -399,7 +399,203 @@ pub async fn forward(target: Target, op: fil_proto::msg::ForwardOp, config: &Con
             }
         },
     };
+    // Inside a session an add waits for the outcome on the client's side: what an agent (or a
+    // script) running it needs to know. From another machine it does not: each look would be
+    // an ssh login, and the user is at the client that asks anyway.
+    if let (Place::Here, fil_proto::msg::ForwardOp::Add(spec)) = (&place, &op) {
+        let spec = spec.clone();
+        return forward_and_wait(session, op, spec, config).await;
+    }
     single(&place, Request::Forward { session, op }, config).await
+}
+
+/// How long `fil forward` inside a session waits for the attached client: its question times
+/// out after 30 s (`fil_client`'s `CONSENT_TIMEOUT`), and the answer and the bind then have to
+/// reach the host.
+const FORWARD_WAIT: Duration = Duration::from_secs(40);
+/// How often it looks, on the daemon's socket on this machine.
+const FORWARD_POLL: Duration = Duration::from_millis(500);
+
+/// Where a forward `fil forward` added stands, from the session's `fil ports` rows.
+#[derive(Debug, PartialEq, Eq)]
+enum ForwardOutcome {
+    /// Confirmed, and listening on the side that binds it.
+    Listening,
+    /// The entry is gone: the client turned it down (the user said no, did not answer in time,
+    /// or its rules refuse it), or could not bind its port on the client's machine.
+    Gone,
+    /// The bind failed (a `-R` on the host; a `-L` or `-D` until the client removes it).
+    Failed(fil_proto::mux::BindFailure),
+    /// No client is attached: the next one to attach asks.
+    NoClient,
+    /// Still waiting for the client.
+    Pending,
+}
+
+fn forward_outcome(
+    rows: &[fil_proto::msg::PortsRow],
+    id: fil_proto::mux::ForwardId,
+) -> ForwardOutcome {
+    use fil_proto::msg::PortsRow;
+    use fil_proto::mux::ListenState;
+    let attached = rows
+        .iter()
+        .any(|r| matches!(r, PortsRow::Session(s) if s.attached.is_some()));
+    let Some(f) = rows.iter().find_map(|r| match r {
+        PortsRow::Forward(f) if f.id == id => Some(f),
+        _ => None,
+    }) else {
+        return ForwardOutcome::Gone;
+    };
+    match (&f.listen, f.consented) {
+        (Some(ListenState::Failed(why)), _) => ForwardOutcome::Failed(*why),
+        // A `-R` listens on the host before the client consents; it counts once it has.
+        (Some(ListenState::Listening { .. }), true) => ForwardOutcome::Listening,
+        _ if !attached => ForwardOutcome::NoClient,
+        _ => ForwardOutcome::Pending,
+    }
+}
+
+/// One `fil ports` of `session` on this machine's daemon: its rows, or `None` (the session or
+/// the daemon went, or the answer was cut).
+async fn session_rows(
+    session: &SessionName,
+    config: &Config,
+) -> Option<Vec<fil_proto::msg::PortsRow>> {
+    let request = Request::Ports {
+        session: Some(session.clone()),
+        probe_other: false,
+    };
+    let route = route_for(&request);
+    let conn = connect(&Place::Here, config, route.as_ref()).await.ok()?;
+    let how = ask_routed(&Place::Here, route);
+    let parts = mgmt::ask_with(&conn.link, request, &how).await.ok();
+    conn.finish().await;
+    let parts = parts?.0;
+    if matches!(parts.as_slice(), [Response::NoSuchSession]) {
+        return None;
+    }
+    PortsAnswer::from_parts(&parts).ok().map(|a| a.rows)
+}
+
+/// `fil forward -L/-R/-D` inside a session: the add, then the outcome on the client's side,
+/// said in one line, with the exit status to match.
+async fn forward_and_wait(
+    session: SessionName,
+    op: fil_proto::msg::ForwardOp,
+    spec: fil_proto::mux::ForwardSpec,
+    config: &Config,
+) -> u8 {
+    use fil_proto::msg::{ForwardOp, ForwardResult};
+    let flag = crate::forward_spec::format_flag(&spec);
+    let request = Request::Forward {
+        session: session.clone(),
+        op,
+    };
+    let route = route_for(&request);
+    let conn = match connect(&Place::Here, config, route.as_ref()).await {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    let how = ask_routed(&Place::Here, route);
+    let answer = mgmt::ask_one_with(&conn.link, request.clone(), &how).await;
+    let id = match &answer {
+        Ok((Response::Forward(ForwardResult::Added(id)), _)) => *id,
+        Ok((response, _)) => {
+            let code = match mgmt::render(&request, response, conn.label(), now_unix_ms()) {
+                Ok(text) => {
+                    write_stdout(&text);
+                    OK
+                }
+                Err(mut e) => {
+                    if matches!(response, Response::NoSuchSession) {
+                        e.push_str(&other_revisions_note(&conn).await);
+                    }
+                    eprintln!("fil: {e}");
+                    FAILED
+                }
+            };
+            conn.finish().await;
+            return code;
+        }
+        Err(e) => {
+            report(e, &conn);
+            conn.finish().await;
+            return FAILED;
+        }
+    };
+    conn.finish().await;
+
+    let deadline = tokio::time::Instant::now() + FORWARD_WAIT;
+    let mut said_waiting = false;
+    loop {
+        let outcome = match session_rows(&session, config).await {
+            Some(rows) => forward_outcome(&rows, id),
+            None => {
+                eprintln!("fil: added {flag}, but the session's forwards could not be read back");
+                return FAILED;
+            }
+        };
+        match outcome {
+            ForwardOutcome::Listening => {
+                write_stdout(&format!(
+                    "forwarding {flag} in session \"{session}\" (confirmed on your machine)\n"
+                ));
+                return OK;
+            }
+            ForwardOutcome::Gone => {
+                eprintln!(
+                    "fil: {flag} was not set up: turned down on your machine (refused, or no answer within 30 s), or its port is taken there"
+                );
+                return FAILED;
+            }
+            ForwardOutcome::Failed(why) => {
+                // Nothing will listen: the entry goes, so it does not linger in `fil ports`.
+                let remove = Request::Forward {
+                    session: session.clone(),
+                    op: ForwardOp::Remove {
+                        kind: Some(spec.kind()),
+                        port: spec.port(),
+                    },
+                };
+                let _ = single_quiet(remove, config).await;
+                eprintln!(
+                    "fil: {flag} was not set up: {}",
+                    crate::ports_view::bind_failure_text(why)
+                );
+                return FAILED;
+            }
+            ForwardOutcome::NoClient => {
+                write_stdout(&format!(
+                    "added {flag} to session \"{session}\"; no client is attached, so the next one to attach asks you about it\n"
+                ));
+                return OK;
+            }
+            ForwardOutcome::Pending => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            eprintln!(
+                "fil: {flag} is still waiting for the client on your machine to confirm it; `fil forward --rm {}` removes it",
+                spec.port()
+            );
+            return FAILED;
+        }
+        if !said_waiting {
+            said_waiting = true;
+            eprintln!("fil: waiting for you to confirm {flag} on your machine...");
+        }
+        tokio::time::sleep(FORWARD_POLL).await;
+    }
+}
+
+/// A request whose answer is not shown (a clean-up).
+async fn single_quiet(request: Request, config: &Config) -> Option<Response> {
+    let route = route_for(&request);
+    let conn = connect(&Place::Here, config, route.as_ref()).await.ok()?;
+    let how = ask_routed(&Place::Here, route);
+    let answer = mgmt::ask_one_with(&conn.link, request, &how).await.ok();
+    conn.finish().await;
+    answer.map(|(r, _)| r)
 }
 
 /// The daemon a request goes to: the one that holds the session it names (DESIGN.md section
@@ -970,6 +1166,100 @@ mod tests {
     use super::*;
     use crate::upgrade::Install;
     use fil_proto::msg::Agent;
+
+    mod forward_wait {
+        use super::super::{ForwardOutcome, forward_outcome};
+        use fil_proto::msg::{
+            ForwardRow, PortsRow, SessionName, SessionSummary, SubscriberSummary,
+        };
+        use fil_proto::mux::{BindFailure, ForwardId, ForwardKind, ListenState, Origin};
+        use std::num::NonZeroU16;
+
+        fn session(attached: bool) -> PortsRow {
+            PortsRow::Session(SessionSummary {
+                name: SessionName::new("main").unwrap(),
+                term: fil_proto::msg::TermName::new("xterm-256color").unwrap(),
+                created_unix_ms: 0,
+                last_output_unix_ms: 0,
+                attached: attached.then(|| SubscriberSummary {
+                    host: "laptop".parse().unwrap(),
+                    since_unix_ms: 0,
+                }),
+                forwards: 1,
+                agent: false,
+                daemon_version: fil_proto::msg::FilVersion::ours(),
+                ext: fil_proto::ext::RowExt::default(),
+            })
+        }
+
+        fn row(
+            id: u32,
+            kind: ForwardKind,
+            listen: Option<ListenState>,
+            consented: bool,
+        ) -> PortsRow {
+            PortsRow::Forward(ForwardRow {
+                session: SessionName::new("main").unwrap(),
+                id: ForwardId(id),
+                spec: crate::forward_spec::parse(kind, "5173").unwrap(),
+                origin: Origin::Request,
+                listen,
+                consented,
+                conns: 0,
+                waiting: 0,
+                bytes_down: 0,
+                bytes_up: 0,
+                last_unix_ms: 0,
+                owner: None,
+                probe: None,
+                target_other_user: false,
+                target_unknown: false,
+                policy: None,
+                peers_refused: 0,
+                socks_refused: None,
+            })
+        }
+
+        fn on(port: u16) -> Option<ListenState> {
+            Some(ListenState::Listening {
+                port: NonZeroU16::new(port).unwrap(),
+            })
+        }
+
+        #[test]
+        fn the_outcome_of_an_added_forward() {
+            let id = ForwardId(7);
+            let l = ForwardKind::Local;
+            // Asked, then confirmed and listening.
+            let asking = [session(true), row(7, l, None, false)];
+            assert_eq!(forward_outcome(&asking, id), ForwardOutcome::Pending);
+            let up = [session(true), row(7, l, on(5173), true)];
+            assert_eq!(forward_outcome(&up, id), ForwardOutcome::Listening);
+            // A -R listens on the host before the client consents: not yet.
+            let r = [session(true), row(7, ForwardKind::Remote, on(5173), false)];
+            assert_eq!(forward_outcome(&r, id), ForwardOutcome::Pending);
+            // Turned down (the client removed it), or another forward's row only.
+            let gone = [session(true), row(8, l, on(9000), true)];
+            assert_eq!(forward_outcome(&gone, id), ForwardOutcome::Gone);
+            // A failed bind, consented or not.
+            let failed = [
+                session(true),
+                row(
+                    7,
+                    ForwardKind::Remote,
+                    Some(ListenState::Failed(BindFailure::AddrInUse)),
+                    false,
+                ),
+            ];
+            assert_eq!(
+                forward_outcome(&failed, id),
+                ForwardOutcome::Failed(BindFailure::AddrInUse)
+            );
+            // Nobody attached to ask.
+            let alone = [session(false), row(7, l, None, false)];
+            assert_eq!(forward_outcome(&alone, id), ForwardOutcome::NoClient);
+        }
+    }
 
     #[test]
     fn fil_ls_notes_a_newer_daemon_and_nothing_else_does() {

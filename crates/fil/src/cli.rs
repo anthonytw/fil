@@ -272,7 +272,8 @@ pub enum Command {
         session: Option<SessionName>,
     },
     /// Add a forward to a running session, or remove one. The attached client asks its user
-    /// before it listens or connects for a forward added this way
+    /// before it listens or connects for a forward added this way; inside a session, an add waits
+    /// for that answer and says how it went
     Forward(ForwardArgs),
     /// Show what is listening on the host and what is forwarded, with the process behind each
     Ports(PortsArgs),

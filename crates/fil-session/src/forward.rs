@@ -568,6 +568,16 @@ impl Forwards {
                         } else {
                             st.rebind.remove(&e.id);
                         }
+                        // A request the policy now allows but whose bind fails goes like one
+                        // that failed at its add.
+                        if e.origin == Origin::Request
+                            && failed_bind(after.as_ref())
+                            && !st.failed_requests.contains_key(&e.id)
+                        {
+                            let due = tokio::time::Instant::now() + self.failed_request_grace;
+                            st.failed_requests.insert(e.id, due);
+                            self.sweep_wake.notify_one();
+                        }
                         // A retry that failed as before is not news to the client.
                         if after != before {
                             changed.push(e.id);

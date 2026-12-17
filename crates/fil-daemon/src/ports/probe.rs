@@ -159,8 +159,9 @@ impl ProbeCache {
     }
 }
 
-/// [`probe_all`], answering from `cache` what it probed less than [`CACHE_TTL`] ago and
-/// keeping what it probes now. A port that was not reached in time is not kept.
+/// [`probe_all`], answering from `cache` what it probed less than [`CACHE_TTL`] ago (counted from
+/// when the probe ended) and keeping what it probes now. A port that did not get its whole time
+/// is not kept.
 pub async fn probe_all_cached(
     addrs: &[SocketAddr],
     mode: ProbeMode,
@@ -183,15 +184,16 @@ pub async fn probe_all_cached(
     let (found, reached) = probe_fresh(&fresh, mode, limits).await;
     for (((i, addr), p), done) in todo.into_iter().zip(found).zip(reached) {
         if done && let Some(c) = cache {
-            c.put(addr, mode, now, p.clone());
+            c.put(addr, mode, Instant::now(), p.clone());
         }
         out[i] = p;
     }
     out
 }
 
-/// Probes each of `addrs`; with each answer, whether the port's probe finished (a port not
-/// reached in time has `false`, and is not cached).
+/// Probes each of `addrs`; with each answer, whether the port had its whole time (`false` for a
+/// port not started, not joined, or whose time the answer's overall limit cut short: none of
+/// those is cached).
 async fn probe_fresh(
     addrs: &[SocketAddr],
     mode: ProbeMode,
@@ -213,16 +215,19 @@ async fn probe_fresh(
         };
         tasks.spawn(async move {
             let _permit = permit;
-            let deadline = overall.min(Instant::now() + limits.per_port);
-            (i, probe_one(addr, mode, deadline).await)
+            let own = Instant::now() + limits.per_port;
+            // A port whose time the whole answer's limit cut short is not kept: its answer
+            // may be a partial one.
+            let whole = own <= overall;
+            (i, probe_one(addr, mode, overall.min(own)).await, whole)
         });
     }
     // Every step has its own deadline, so the tasks end by `overall`; this is the net under that.
     let _ = timeout_at(overall + Duration::from_millis(50), async {
         while let Some(r) = tasks.join_next().await {
-            if let Ok((i, p)) = r {
+            if let Ok((i, p, whole)) = r {
                 out[i] = p;
-                reached[i] = true;
+                reached[i] = whole;
             }
         }
     })
@@ -745,6 +750,25 @@ mod tests {
         // Without a cache, every answer probes.
         let _ = probe_all(&[s.addr], ProbeMode::Head, LIMITS).await;
         assert_eq!(s.accepted.load(Ordering::SeqCst), 3);
+    }
+
+    /// A port whose time the answer's overall limit cut short is probed again next time: its
+    /// answer may be partial, and is not kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_probe_the_overall_limit_cut_short_is_not_kept() {
+        let s = server(Behaviour::Slow).await;
+        let cache = ProbeCache::default();
+        let short = ProbeLimits {
+            total: Duration::from_millis(100),
+            ..LIMITS
+        };
+        let _ = probe_all_cached(&[s.addr], ProbeMode::Head, short, Some(&cache)).await;
+        let _ = probe_all_cached(&[s.addr], ProbeMode::Head, short, Some(&cache)).await;
+        assert_eq!(
+            s.accepted.load(Ordering::SeqCst),
+            2,
+            "a cut-short probe was kept"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -763,10 +763,6 @@ async fn a_remote_target_beyond_loopback_stays_with_its_client() {
     assert_eq!(bound_port(&d, new, from).await, fixed);
 }
 
-/// A withheld client-origin entry outlives its run by `linger`, no longer (DESIGN.md section
-/// 7.2): a takeover keeps A's withheld `-R 0` and its port, a take-back within `linger` adopts it
-/// on that port, and once A's run has been gone for `linger` the daemon removes it and closes
-/// its listener. So re-runs (each with its own tags) do not pile up entries.
 /// A requested `-R` whose bind fails is removed by the daemon, by id, after its grace, and
 /// nothing else is: here the user's own `-R 0` holds the port the request names (audit
 /// 2026-12-17 C-01: `fil forward` used to remove by port, which could take the user's own entry
@@ -825,6 +821,10 @@ async fn a_requested_remote_whose_bind_failed_goes_by_id_and_nothing_else() {
     assert!(present(ok));
 }
 
+/// A withheld client-origin entry outlives its run by `linger`, no longer (DESIGN.md section
+/// 7.2): a takeover keeps A's withheld `-R 0` and its port, a take-back within `linger` adopts it
+/// on that port, and once A's run has been gone for `linger` the daemon removes it and closes
+/// its listener. So re-runs (each with its own tags) do not pile up entries.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_withheld_entry_outlives_its_run_by_linger() {
     let linger = Duration::from_millis(400);

@@ -404,7 +404,7 @@ main"
 # the files that decide what a release is, or who signs it, need the owner's review, and only those
 # (narrowed on 2026-11-11, owner)
 section "CODEOWNERS"
-for path in /Cargo.toml /deny.toml /about.toml /about.hbs /.cargo/ /.gitattributes '/packaging/**' /flake.nix /flake.lock '/docs/man/**' /.github/CODEOWNERS /.github/macos-team-id /.github/package-signing-key.asc /.github/release-signers '/.github/workflows/**' '/tests/release/**' /Cross.toml /rust-toolchain.toml /rust-toolchain; do
+for path in /Cargo.toml /deny.toml /about.toml /about.hbs /.cargo/ /.gitattributes '/packaging/**' /flake.nix /flake.lock '/docs/man/**' /.github/CODEOWNERS /.github/macos-team-id /.github/package-signing-key.asc /.github/release-signers '/.github/workflows/**' '/tests/release/**' /Cross.toml /rust-toolchain.toml /rust-toolchain /osv-scanner.toml /tests/terminals/exporter/osv-scanner.toml /tests/ci/dep_age.py /tests/ci/dep-age-allow.txt; do
   expect_pass "CODEOWNERS lists $path" grep -qxF "$path @anthonytw" "$REPO_ROOT/.github/CODEOWNERS"
 done
 expect_fail "CODEOWNERS does not list /justfile" grep -q "^/justfile" "$REPO_ROOT/.github/CODEOWNERS"

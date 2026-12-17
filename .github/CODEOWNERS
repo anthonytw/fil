@@ -26,6 +26,13 @@
 # (tests/release/recipes.sh, and lint-workflow.sh's rule 9).
 /Cargo.toml @anthonytw
 /deny.toml @anthonytw
+# The advisory ignores the weekly OSV scan reads (the counterpart of deny.toml's), and the dependency
+# age rule and its exceptions (SECURITY.md "Audits"; audit 2026-12-17, F-01): a hijacked crate
+# version must not get in through an unreviewed exception.
+/osv-scanner.toml @anthonytw
+/tests/terminals/exporter/osv-scanner.toml @anthonytw
+/tests/ci/dep_age.py @anthonytw
+/tests/ci/dep-age-allow.txt @anthonytw
 /about.toml @anthonytw
 /about.hbs @anthonytw
 /.cargo/ @anthonytw

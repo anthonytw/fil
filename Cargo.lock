@@ -450,7 +450,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fil-client"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "fil-client",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "fil-daemon"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "fil-daemon",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "fil-forward"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "fil-forward",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "fil-netsim"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "quinn",
  "rand",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "fil-predict"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fil-netsim",
  "fil-predict",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "fil-proto"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "fil-netsim",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "fil-session"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "fil-forward",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "fil-shell"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "clap",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "fil-term"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "memchr",
@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "fil-testbins"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "fil-proto",
@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "fil-testkit"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "fil-proto",
@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "fil-transport"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "fil-netsim",

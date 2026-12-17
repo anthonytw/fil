@@ -100,6 +100,23 @@ pub fn fwd_inside_add_rm(ctx: &Ctx, host: &str) -> Res {
     ));
     c.want_screen("Allow it?", CMD_TIMEOUT)?;
     let asked = c.screen().contains("the host asks to forward");
+    let row_of = |v: &serde_json::Value| {
+        session_of(v, "dp-fia")
+            .and_then(|s| s["forwards"].as_array())
+            .and_then(|f| f.iter().find(|f| f["port"] == port).cloned())
+    };
+    // While the question is open the entry is listed, a request not yet consented: so its
+    // absence after `n` below is a removal, not an entry that was never there.
+    let pending = row_of(&ctx.ports_json(host, "dp-fia")?)
+        .is_some_and(|r| r["consented"] == false && r["origin"] == "request");
+    notes.push(format!(
+        "while asked, `fil ports --json` lists the entry as a request, not consented (asserted: {pending})"
+    ));
+    if !pending {
+        notes.push(format!(
+            "{MISS}the pending request is not listed while asked"
+        ));
+    }
     answer(&mut c, "n");
     let (_, end) = c.want_from("RC42=", from, CMD_TIMEOUT)?;
     let said = c.text_from(from);
@@ -125,21 +142,23 @@ pub fn fwd_inside_add_rm(ctx: &Ctx, host: &str) -> Res {
             "{MISS}a forward the user refused listens on this machine"
         ));
     }
-    // The refused entry stays in the table, unconsented, and an equal add returns it without a
-    // second question (the client asks once per entry): the yes goes to a spec of its own.
-    let v = ctx.ports_json(host, "dp-fia")?;
-    let refused_row = session_of(&v, "dp-fia")
-        .and_then(|s| s["forwards"].as_array())
-        .and_then(|f| f.iter().find(|f| f["port"] == port).cloned());
-    let unconsented = refused_row
-        .as_ref()
-        .is_some_and(|r| r["consented"] == false && r["origin"] == "request");
+    // The refused entry is removed from the table by the client (DESIGN.md section 7.3), so no
+    // row lingers that nobody will confirm; the removal follows the answer by a round trip.
+    let mut refused_row = row_of(&ctx.ports_json(host, "dp-fia")?);
+    for _ in 0..20 {
+        if refused_row.is_none() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+        refused_row = row_of(&ctx.ports_json(host, "dp-fia")?);
+    }
     notes.push(format!(
-        "after `n`, `fil ports --json` shows the entry as a request, not consented (asserted: {unconsented})"
+        "after `n`, `fil ports --json` no longer lists the entry (asserted: {})",
+        refused_row.is_none()
     ));
-    if !unconsented {
+    if refused_row.is_some() {
         notes.push(format!(
-            "{MISS}after `n` the refused entry is not shown as an unconsented request: {refused_row:?}"
+            "{MISS}after `n` the refused entry is still listed: {refused_row:?}"
         ));
     }
     let port = port + 1;

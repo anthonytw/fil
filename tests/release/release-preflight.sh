@@ -6,7 +6,8 @@
 # `git commit-tree -S` of the empty tree), which `git gc` removes; in the VM, a removed container,
 # run only from the cross image if it is already there; and the keychain's "Always Allow" for
 # codesign if the test signature asks for it (meant: so it is not asked mid-release). It never
-# starts Docker or the VM; it says how.
+# starts the VM or its Docker; it says how. The Mac needs no Docker of its own: every container of
+# the release runs in the VM (common.sh, rdocker).
 #
 #   release-preflight.sh VERSION [--from STEP] [--only CHECK[,CHECK...]] [--commit SHA]
 #                                [--repo OWNER/REPO] [--vm NAME] [--github REMOTE]
@@ -63,7 +64,7 @@ PF_KEY_WARN_DAYS=60
 PF_OVERRIDES=$(printf '%s\n' $TEST_OVERRIDES | grep -vx FIL_RELEASE_SELFTEST | tr '\n' ' ')
 
 # The checks, in the order they run.
-PF_CHECKS="overrides tools lock disk tree recipes version audit lockfiles github-main gh github-ssh commit-signing crates-env tag-ruleset main-ruleset immutable-releases tag-free docker vm release-key package-key apple"
+PF_CHECKS="overrides tools lock disk tree recipes version audit lockfiles github-main gh github-ssh commit-signing crates-env tag-ruleset main-ruleset immutable-releases tag-free vm release-key package-key apple"
 # The steps of `tests/release/just.sh release` (docs: the design's section 5), in order.
 PF_STEPS="candidate on-main dry-run dry-verify tag tag-run verify-presign sign-macos sign-packages sign-sums upload verify-signed publish verify-published crates brew finish"
 
@@ -73,15 +74,15 @@ pf_step_checks() {
     candidate) echo "version audit lockfiles" ;;
     on-main) echo "github-main" ;;
     dry-run) echo "gh" ;;
-    dry-verify) echo "docker vm" ;;
+    dry-verify) echo "vm" ;;
     tag) echo "tag-free tag-ruleset main-ruleset immutable-releases crates-env release-key github-ssh gh" ;;
     tag-run) echo "gh" ;;
-    verify-presign) echo "gh docker vm release-key" ;;
-    sign-macos) echo "gh docker apple release-key" ;;
+    verify-presign) echo "gh vm release-key" ;;
+    sign-macos) echo "gh vm apple release-key" ;;
     sign-packages) echo "package-key" ;;
     sign-sums) echo "release-key" ;;
     upload | publish | verify-published) echo "gh" ;;
-    verify-signed) echo "gh docker vm" ;;
+    verify-signed) echo "gh vm" ;;
     crates) echo "gh crates-env" ;;
     brew) echo "github-ssh commit-signing" ;;
     finish) echo "" ;;
@@ -122,7 +123,6 @@ pf_check_tools() {
     gh | crates-env | tag-ruleset | main-ruleset | immutable-releases) echo gh ;;
     tag-free) echo "git gh curl" ;;
     github-ssh) echo ssh ;;
-    docker) echo docker ;;
     vm) echo limactl ;;
     disk) echo df ;;
     release-key) echo "git ssh-keygen ssh-add" ;;
@@ -135,7 +135,6 @@ pf_check_tools() {
 pf_tool() {
   case $1 in
     gh) echo "${FIL_GH:-gh}" ;;
-    docker) echo "${FIL_DOCKER:-docker}" ;;
     limactl) echo "${FIL_LIMACTL:-limactl}" ;;
     gpg) echo "${FIL_GPG:-gpg}" ;;
     ssh) echo "${FIL_SSH:-ssh}" ;;
@@ -336,7 +335,6 @@ pf_install_hint() {
     gpg) echo "brew install gnupg" ;;
     rpmsign | rpmkeys) echo "brew install rpm" ;;
     limactl) echo "brew install lima, then create the VM (docs/dev/vm.md)" ;;
-    docker) echo "install Docker Desktop" ;;
     just) echo "brew install just" ;;
     xcrun | codesign) echo "xcode-select --install" ;;
     *) echo "install $1" ;;
@@ -838,17 +836,6 @@ pf_check_tag_free() {
   esac
   [ "$bad" = 1 ] || pf_ok "$PF_TAG is free (no tag, no release, not on crates.io)"
   return "$bad"
-}
-
-pf_check_docker() {
-  local docker
-  docker=$(pf_tool docker)
-  if "$docker" info > /dev/null 2>&1; then
-    pf_ok "Docker is running on this Mac"
-  else
-    pf_fail "Docker is not running on this Mac" "Docker not started" "open -a Docker, wait until docker info answers"
-    return 1
-  fi
 }
 
 pf_check_vm() {

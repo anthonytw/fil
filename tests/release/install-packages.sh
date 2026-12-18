@@ -18,7 +18,8 @@
 #     its SHA256SUMS checks;
 #   - the package manager's own verification passes (dpkg --verify, rpm -V);
 #   - removing the package leaves no file of fil behind.
-# This RUNS the packaged binary: use it on packages built here or by CI, as release-check does.
+# This RUNS the packaged binary: use it on packages built here or by CI, as release-check does. The
+# containers run on this machine's Docker, or on a Mac in the Linux VM's (common.sh: rdocker).
 set -euo pipefail
 # shellcheck source=tests/release/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
@@ -76,6 +77,7 @@ left=$(find /usr/bin/fil /usr/libexec/fil /usr/share/doc/fil 2> /dev/null || tru
 echo "ok: $kind $(basename "$pkg"): installed, ran ($got), verified and removed"
 '
 
+release_docker_ready
 for a in $arches; do
   case $a in amd64) la=x86_64 ;; arm64) la=aarch64 ;; esac
   for kind in deb rpm; do
@@ -88,7 +90,7 @@ for a in $arches; do
     fi
     keyargs=() keyin=
     if [ -n "$key" ]; then keyargs=(-v "$(cd "$(dirname "$key")" && pwd)/$(basename "$key"):/key.asc:ro"); keyin=/key.asc; fi
-    if docker run --rm --network none --platform "linux/$a" -v "$dir/$f:/pkg/$f:ro" ${keyargs[@]+"${keyargs[@]}"} "$img" \
+    if rdocker -v "$dir/$f:/pkg/$f:ro" ${keyargs[@]+"${keyargs[@]}"} -- --rm --network none --platform "linux/$a" "$img" \
       sh -c "$inner" sh "$kind" "/pkg/$f" "$expect" "$keyin"; then
       :
     else

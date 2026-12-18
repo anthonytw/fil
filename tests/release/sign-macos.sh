@@ -41,7 +41,8 @@
 # (default fil-notary), FIL_MACOS_TEAM_ID (default .github/macos-team-id). Test-only overrides, each
 # of which prints a NOTE and none of which is accepted unless the self-test's FIL_RELEASE_SELFTEST=1
 # is set (a real signing and upload with a faked step is refused): FIL_RELEASE_VERIFY, FIL_NOTARYTOOL, FIL_GH, FIL_CODESIGN, FIL_DITTO,
-# FIL_RELEASE_PACK_CMD, FIL_RELEASE_SIGNERS. Needs Docker (the CI packing), codesign, ditto, xcrun, gh.
+# FIL_RELEASE_PACK_CMD, FIL_RELEASE_DOCKER, FIL_DOCKER, FIL_LIMACTL, FIL_RELEASE_SIGNERS. Needs the Linux VM's Docker (the CI packing, run there:
+# common.sh, rdocker), codesign, ditto, xcrun, gh.
 set -euo pipefail
 # shellcheck source=tests/release/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
@@ -63,7 +64,7 @@ tag=v$version
 # ---- the test-only overrides: a NOTE each, and no upload for real while any of them replaces a step
 test_override_notes
 if [ "${FIL_RELEASE_SELFTEST:-}" != 1 ]; then
-  for v in FIL_RELEASE_VERIFY FIL_NOTARYTOOL FIL_GH FIL_CODESIGN FIL_DITTO FIL_RELEASE_PACK_CMD FIL_RELEASE_SIGNERS FIL_MACOS_TEAM_ID FIL_RELEASE_ROOT; do
+  for v in FIL_RELEASE_VERIFY FIL_NOTARYTOOL FIL_GH FIL_CODESIGN FIL_DITTO FIL_RELEASE_PACK_CMD FIL_RELEASE_DOCKER FIL_DOCKER FIL_LIMACTL FIL_RELEASE_SIGNERS FIL_MACOS_TEAM_ID FIL_RELEASE_ROOT; do
     [ -z "${!v:-}" ] || die "STOP: $v is set (a test-only override): a real signing and upload with a faked step is refused. Unset $v. (The self-test sets FIL_RELEASE_SELFTEST=1; nothing else should.)"
   done
 fi
@@ -103,6 +104,9 @@ signers=$work/signers
 [ -z "${FIL_RELEASE_SIGNERS:-}" ] || cp "$FIL_RELEASE_SIGNERS" "$signers"
 [ -s "$signers" ] || die "STOP: no signers file ($signers): the release signature could not be verified afterwards"
 [ -f "$key" ] || die "STOP: no release key at $key (FIL_RELEASE_KEY)"
+# The repack (pack_archives) runs in a container: on a Mac, in the VM's Docker. Checked before Apple
+# or the draft is asked anything.
+[ -n "${FIL_RELEASE_PACK_CMD:-}" ] || release_docker_ready
 
 # ---- 2. a draft only, and the draft is what was verified
 {

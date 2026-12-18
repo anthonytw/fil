@@ -143,9 +143,10 @@ for t in $LINUX_TARGETS; do
 done
 
 # The container sees the stage read-only and no network; the files it writes belong to the caller.
-docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)" \
-  -e SOURCE_DATE_EPOCH \
-  -v "$stage:/stage:ro" -v "$out:/out" \
+# On a Mac it runs in the VM's Docker (common.sh: rdocker).
+release_docker_ready
+rdocker --as-me -v "$stage:/stage:ro" -v "$out:/out" -- --rm --platform linux/amd64 --network none \
+  -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
   --entrypoint /bin/sh "$NFPM_IMAGE" -ec '
     nfpm --version 2>&1 | grep -E "GitVersion" >&2 || true
     while read -r label deb rpm; do

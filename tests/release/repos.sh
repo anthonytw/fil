@@ -13,7 +13,7 @@
 #   --base-url  the site's address, written into rpm/fil.repo (default https://fil.anthonywertz.com:
 #           the trees are served at BASE/apt and BASE/rpm)
 #   --arch  the install test's architecture (default this machine's; the other needs emulation)
-#   --no-install-test  skip the install test (it needs Docker)
+#   --no-install-test  skip the install test (it needs Docker: on a Mac, the Linux VM's)
 #
 # In order, stopping at the first failure:
 #   1. the inputs: WORK/verified says files/ was verified with its signature (presign=0) and names the
@@ -25,17 +25,17 @@
 #      (gpg-agent has the passphrase: `tests/release/just.sh release-keys unlock --need gpg`), and
 #      each signature is verified with that public key alone in a scratch keyring; the public key is
 #      copied to apt/ and rpm/ as fil-package-key.asc;
-#   4. the install test (Docker, the pinned Debian and Fedora images of install-packages.sh, no
-#      network): apt and dnf install fil from the trees as file:// repositories with every signature
+#   4. the install test (Docker, on a Mac the Linux VM's: common.sh, rdocker; the pinned Debian and
+#      Fedora images of install-packages.sh, no network): apt and dnf install fil from the trees as file:// repositories with every signature
 #      check on, `fil --version` names VERSION, and the package is removed again.
-# Nothing is uploaded or published. FIL_GPG, FIL_PACKAGE_KEY_FILE, FIL_DOCKER and FIL_RELEASE_ROOT are test-only
+# Nothing is uploaded or published. FIL_GPG, FIL_PACKAGE_KEY_FILE, FIL_DOCKER, FIL_RELEASE_DOCKER, FIL_LIMACTL and FIL_RELEASE_ROOT are test-only
 # overrides, refused unless the self-test's FIL_RELEASE_SELFTEST=1 is set.
 set -euo pipefail
 # shellcheck source=tests/release/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 if [ "${FIL_RELEASE_SELFTEST:-}" != 1 ]; then
-  for v in FIL_GPG FIL_PACKAGE_KEY_FILE FIL_DOCKER FIL_RELEASE_ROOT; do
+  for v in FIL_GPG FIL_PACKAGE_KEY_FILE FIL_DOCKER FIL_RELEASE_DOCKER FIL_LIMACTL FIL_RELEASE_ROOT; do
     [ -z "${!v:-}" ] || die "STOP: $v is set (a test-only override): unset it (only the self-test sets it, with FIL_RELEASE_SELFTEST=1)"
   done
 fi
@@ -60,7 +60,6 @@ work=${work:-$REPO_ROOT/target/release-verify/$version}
 files=$work/files
 out=${out:-$work/repos}
 gpg=${FIL_GPG:-gpg}
-docker=${FIL_DOCKER:-docker}
 command -v "$gpg" > /dev/null || die "needs gpg (on macOS: brew install gnupg)"
 command -v python3 > /dev/null || die "needs python3"
 
@@ -123,7 +122,8 @@ if [ "$itest" = 1 ]; then
     esac
   fi
   case $arch in all) arches="amd64 arm64" ;; amd64 | arm64) arches=$arch ;; *) die "--arch is amd64, arm64 or all" ;; esac
-  command -v "$docker" > /dev/null || die "the install test needs Docker (or pass --no-install-test)"
+  # On a Mac the containers run in the VM's Docker (common.sh: rdocker).
+  release_docker_ready
   # shellcheck disable=SC2016 # expanded inside the container
   apt_inner='
 set -eu
@@ -155,9 +155,9 @@ echo "ok: dnf installed fil $v from the signed repository (repomd and rpm signat
 '
   fails=0
   for a in $arches; do
-    "$docker" run --rm --network none --platform "linux/$a" -v "$out/apt:/repo:ro" "$DEBIAN_IMAGE" sh -c "$apt_inner" sh "$version" \
+    rdocker -v "$out/apt:/repo:ro" -- --rm --network none --platform "linux/$a" "$DEBIAN_IMAGE" sh -c "$apt_inner" sh "$version" \
       || { echo "repos: FAIL: the apt install test ($a)" >&2; fails=$((fails + 1)); }
-    "$docker" run --rm --network none --platform "linux/$a" -v "$out/rpm:/repo:ro" "$FEDORA_IMAGE" sh -c "$dnf_inner" sh "$version" \
+    rdocker -v "$out/rpm:/repo:ro" -- --rm --network none --platform "linux/$a" "$FEDORA_IMAGE" sh -c "$dnf_inner" sh "$version" \
       || { echo "repos: FAIL: the dnf install test ($a)" >&2; fails=$((fails + 1)); }
   done
   [ "$fails" = 0 ] || die "$fails install test(s) failed: do not copy $out to the site"

@@ -1443,7 +1443,7 @@ if [ "${FIL_RELEASE_TEST_DOCKER:-0}" = 1 ]; then
   expect_fail "mutation: tar mtimes left alone, and the two assemblies' SHA256SUMS then differ" cmp "$tmp/m1/SHA256SUMS" "$tmp/m2/SHA256SUMS"
   expect_pass "the assembly writes the four packages too" test "$(grep -cE '\.(deb|rpm)$' "$tmp/r1/SHA256SUMS")" = 4
   # mutation: nfpm without the fixed mtime (and without SOURCE_DATE_EPOCH, which it also reads) stamps the packages with the time of the run
-  sed -e '/mtime: /d' -e 's/-e SOURCE_DATE_EPOCH //' "$RELEASE_DIR/linux-packages.sh" > "$RELEASE_DIR/.pkg-mutant.sh"
+  sed -e '/mtime: /d' -e 's/-e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" //' "$RELEASE_DIR/linux-packages.sh" > "$RELEASE_DIR/.pkg-mutant.sh"
   chmod +x "$RELEASE_DIR/.pkg-mutant.sh"
   trap 'rm -rf "$tmp" "$RELEASE_DIR/.pkg-mutant.sh"' EXIT INT TERM
   if cmp -s "$RELEASE_DIR/linux-packages.sh" "$RELEASE_DIR/.pkg-mutant.sh"; then flunk "mutation 'package mtime' did not change linux-packages.sh (the test is stale)"; fi
@@ -1457,6 +1457,88 @@ if [ "${FIL_RELEASE_TEST_DOCKER:-0}" = 1 ]; then
 else
   section "reproducible archives: skipped (set FIL_RELEASE_TEST_DOCKER=1; needs Docker)"
 fi
+
+# ============================================================== containers in the VM (common.sh: rdocker)
+section "containers in the VM (rdocker)"
+# rdocker's VM way on any machine: a limactl stub whose "VM" is this machine (shell runs the command
+# here; list says Running unless FAKE_VM_STATUS), and a fake docker that plays the container: it
+# copies the /stage mount into the /out mount, lists the mounts it got, and records its arguments.
+rd=$tmp/rdocker
+mkdir -p "$rd/bin" "$rd/stage/fil-x/bin" "$rd/out"
+cat > "$rd/bin/limactl" << 'EOF2'
+#!/usr/bin/env bash
+echo "limactl $*" >> "$RD_LOG"
+case $1 in
+  list) echo "${FAKE_VM_STATUS:-Running}" ;;
+  shell)
+    shift
+    [ "$1" != --workdir ] || shift 2
+    shift
+    [ "$1" != -- ] || shift
+    exec "$@"
+    ;;
+esac
+EOF2
+cat > "$rd/bin/docker" << 'EOF2'
+#!/usr/bin/env bash
+[ "$1" = info ] && exit 0
+[ "$1" = run ] || exit 9
+shift
+printf '%s\n' "$@" > "$RD_ARGS"
+src='' dst=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    -v) case $2 in *:/stage:ro) src=${2%%:*} ;; *:/out) dst=${2%%:*} ;; esac; echo "mount $2" >> "$RD_LOG"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -z "${FAKE_RUN_FAIL:-}" ] || exit 7
+if [ -n "$src" ] && [ -n "$dst" ]; then
+  (cd "$src" && find . | LC_ALL=C sort) > "$dst/listing"
+  cp -Rp "$src/." "$dst/"
+fi
+EOF2
+chmod 755 "$rd/bin/limactl" "$rd/bin/docker"
+echo 'binary' > "$rd/stage/fil-x/bin/fil"
+chmod 755 "$rd/stage/fil-x/bin/fil"
+echo 'readme' > "$rd/stage/fil-x/README.md"
+# On a Mac, an extended attribute (as every download carries) must not reach the container. A name
+# of the test's own: macOS adds com.apple.provenance by itself to files some processes write.
+if command -v xattr > /dev/null 2>&1; then xattr -w org.fil.selftest x "$rd/stage/fil-x/README.md" 2> /dev/null || true; fi
+rdv() { env PATH="$rd/bin:$PATH" RD_LOG="$rd/log" RD_ARGS="$rd/args" FIL_RELEASE_DOCKER=vm FIL_VM=fil-stub FIL_LIMACTL="$rd/bin/limactl" "$@"; }
+rdrun() { rdv bash -c 'source "$1/common.sh"; shift; rdocker "$@"' sh "$RELEASE_DIR" "$@"; }
+: > "$rd/log"
+expect_pass "rdocker in the VM: the container runs" rdrun --as-me -v "$rd/stage:/stage:ro" -v "$rd/out:/out" -- --rm --network none img sh -c 'echo "a b" "$x" '"'"'q'"'"
+expect_pass "...its writable mount comes back to the caller, the executable bit kept" sh -c 'cmp "$1/stage/fil-x/README.md" "$1/out/fil-x/README.md" && test -x "$1/out/fil-x/bin/fil"' sh "$rd"
+expect_pass "...the container saw the stage's files and nothing else (no AppleDouble ._ file)" sh -c 'printf ".\n./fil-x\n./fil-x/README.md\n./fil-x/bin\n./fil-x/bin/fil\n" | cmp - "$1/out/listing"' sh "$rd"
+expect_pass "...the mounts are the VM's scratch copies, the read-only one still read-only" sh -c 'grep -qE "^mount /tmp/fil-rdocker\.[^/]+/m0:/stage:ro$" "$1/log" && grep -qE "^mount /tmp/fil-rdocker\.[^/]+/m1:/out$" "$1/log"' sh "$rd"
+# shellcheck disable=SC2016 # the container's script, kept literal
+printf '%s\n' --user "$(id -u):$(id -g)" > "$rd/want-head"
+# shellcheck disable=SC2016
+printf '%s\n' --rm --network none img sh -c 'echo "a b" "$x" '"'"'q'"'" > "$rd/want-tail"
+expect_pass "...the arguments arrive word for word (quotes, \$, spaces), --user first" sh -c 'head -n 2 "$1/args" | cmp - "$1/want-head" && tail -n 7 "$1/args" | cmp - "$1/want-tail"' sh "$rd"
+# the scratch directory: the one the container's mounts were in (not mktemp's template)
+rd_scratch_gone() { local d; d=$(grep -E "^mount /tmp/fil-rdocker\.[^/]+/" "$rd/log" | tail -n 1 | sed -E 's|^mount (/tmp/fil-rdocker\.[^/]+)/.*|\1|'); [ -n "$d" ] && case $d in *XXXXXX) false ;; esac && ! [ -e "$d" ]; }
+expect_pass "...and the VM's scratch directory is removed" rd_scratch_gone
+if command -v xattr > /dev/null 2>&1; then
+  expect_pass "...and the Mac's extended attribute did not travel" sh -c 'xattr -p org.fil.selftest "$1/stage/fil-x/README.md" && ! xattr -p org.fil.selftest "$1/out/fil-x/README.md"' sh "$rd"
+fi
+rm -rf "$rd/out" && mkdir "$rd/out"
+: > "$rd/log"
+rdv env FAKE_RUN_FAIL=1 bash -c 'source "$1/common.sh"; shift; rdocker "$@"' sh "$RELEASE_DIR" --as-me -v "$rd/stage:/stage:ro" -v "$rd/out:/out" -- img > /dev/null 2>&1 && st=0 || st=$?
+expect_pass "rdocker in the VM: a failed container fails the call with the container's status" test "$st" = 7
+expect_pass "...copies nothing back" sh -c 'test -z "$(ls -A "$1/out")"' sh "$rd"
+expect_pass "...and removes the scratch directory" rd_scratch_gone
+expect_fail "rdocker: a writable mount without --as-me is refused (its root-owned files could not come back)" rdrun -v "$rd/out:/out" -- img
+expect_fail "rdocker: a writable file mount is refused" rdrun --as-me -v "$rd/stage/fil-x/README.md:/x" -- img
+expect_fail "rdocker: an unknown FIL_RELEASE_DOCKER stops the call" rdv env FIL_RELEASE_DOCKER=elsewhere bash -c 'source "$1/common.sh"; shift; rdocker "$@"; echo went-on' sh "$RELEASE_DIR" -v "$rd/stage:/stage:ro" -- img
+expect_pass "rdocker in the VM: a file mount is copied as a file" sh -c 'env PATH="$1/bin:$PATH" RD_LOG="$1/log" RD_ARGS="$1/args" FIL_RELEASE_DOCKER=vm FIL_VM=fil-stub FIL_LIMACTL="$1/bin/limactl" bash -c "source \"$2/common.sh\"; rdocker -v \"$1/stage/fil-x/bin/fil:/pkg/fil:ro\" -- img" && grep -qE "^mount /tmp/fil-rdocker\.[^/]+/m0/f:/pkg/fil:ro$" "$1/log"' sh "$rd" "$RELEASE_DIR"
+expect_fail "rdocker: a mount that does not exist is refused" rdrun -v "$rd/nothing:/x" -- img
+expect_fail "release_docker_ready: the VM stopped is refused" rdv env FAKE_VM_STATUS=Stopped bash -c 'source "$1/common.sh"; release_docker_ready' sh "$RELEASE_DIR"
+cp "$tmp/out.log" "$rd/ready.log"
+expect_pass "...saying to start it" grep -q "limactl start fil-stub" "$rd/ready.log"
+expect_pass "release_docker_mode: a Mac uses the VM, Linux its own Docker" bash -c 'source "$1/common.sh"; m=$(release_docker_mode); if [ "$(uname -s)" = Darwin ]; then test "$m" = vm; else test "$m" = local; fi' sh "$RELEASE_DIR"
+expect_fail "FIL_RELEASE_DOCKER is a test-only override (the preflight refuses it)" bash -c 'source "$1/common.sh"; case " $TEST_OVERRIDES " in *" FIL_RELEASE_DOCKER "*) exit 1 ;; esac' sh "$RELEASE_DIR"
 
 # ============================================================== macOS signing (sign-macos.sh, verify-macos.sh, macho_norm.py)
 section "macOS signing"
@@ -2089,12 +2171,12 @@ EOF2
   expect_fail "repos: a plain-HTTP base URL is refused" rpr sh -c 'exec "$@" --base-url http://fil.example' sh
   expect_fail "repos: a test-only override without the self-test is refused" env GNUPGHOME="$rp/gnupg" FIL_PACKAGE_KEY_FILE="$rp/key.asc" "$RELEASE_DIR/repos.sh" 9.9.9 --work "$rp/work" --no-install-test
   # the install test, with a fake docker that records its runs
-  printf '#!/bin/sh\necho "$*" >> "%s/docker.log"\n[ -z "${FAKE_DOCKER_FAIL:-}" ] || exit 1\n' "$rp" > "$rp/bin/docker"
+  printf '#!/bin/sh\necho "$*" >> "%s/docker.log"\n[ "$1" != run ] || [ -z "${FAKE_DOCKER_FAIL:-}" ] || exit 1\n' "$rp" > "$rp/bin/docker"
   chmod 755 "$rp/bin/docker"
-  rpi() { env FIL_RELEASE_SELFTEST=1 GNUPGHOME="$rp/gnupg" FIL_PACKAGE_KEY_FILE="$rp/key.asc" FIL_DOCKER="$rp/bin/docker" "$@" "$RELEASE_DIR/repos.sh" 9.9.9 --work "$rp/work" --arch arm64; }
+  rpi() { env FIL_RELEASE_SELFTEST=1 GNUPGHOME="$rp/gnupg" FIL_PACKAGE_KEY_FILE="$rp/key.asc" FIL_DOCKER="$rp/bin/docker" FIL_RELEASE_DOCKER=local "$@" "$RELEASE_DIR/repos.sh" 9.9.9 --work "$rp/work" --arch arm64; }
   : > "$rp/docker.log"
   expect_pass "repos: the install test runs apt and dnf" rpi
-  expect_pass "repos: ...in the pinned Debian and Fedora images, without network" sh -c 'grep -qF -- "$2" "$1" && grep -qF -- "$3" "$1" && test "$(grep -c -- "--network none" "$1")" = 2' sh "$rp/docker.log" "$DEBIAN_IMAGE" "$FEDORA_IMAGE"
+  expect_pass "repos: ...in the pinned Debian and Fedora images, without network, the trees read-only" sh -c 'grep -qF -- "$2" "$1" && grep -qF -- "$3" "$1" && test "$(grep -c -- "--network none" "$1")" = 2 && test "$(grep -cE -- "-v [^ ]*/(apt|rpm):/repo:ro " "$1")" = 2' sh "$rp/docker.log" "$DEBIAN_IMAGE" "$FEDORA_IMAGE"
   expect_fail "repos: a failed install test fails the command" rpi FAKE_DOCKER_FAIL=1
   GNUPGHOME=$rp/gnupg gpgconf --kill all 2> /dev/null || true
   GNUPGHOME=$rp/verify gpgconf --kill all 2> /dev/null || true
@@ -2717,8 +2799,12 @@ if [ "$st" = 1 ] && grep -q "FAIL  immutable-releases: cannot read whether relea
 pf_class "a release that exists" "already has a release" FAKE_RELEASE=1
 if pfr FAKE_GH_DOWN=1 > "$tmp/out.log" 2>&1 && grep -q 'WARN  tag-free: could not ask GitHub whether a release' "$tmp/out.log"; then pass "preflight: a gh error is not read as no release (a warning)"; else flunk "preflight: a gh error is not read as no release (a warning)"; sed 's/^/       | /' "$tmp/out.log" | tail -8; fi
 pf_class "a crates.io version that exists" "already on crates.io" FAKE_CRATES_CODE=200
-pf_class "Docker down on the Mac" "catches: Docker not started" FAKE_DOCKER_DOWN=1
-pf_class "...says how to start it" "open -a Docker" FAKE_DOCKER_DOWN=1
+# The Mac's Docker is not a check any more (every container runs in the VM): Docker down on the Mac
+# fails nothing, and the macOS signing, which repacks in a container, needs the VM.
+pfx FAKE_DOCKER_DOWN=1 "$PF" 0.9.0 --repo o/r --from dry-verify > "$tmp/nodocker.log" 2>&1 || true
+expect_pass "preflight: Docker down on the Mac fails no check (the VM runs the containers)" sh -c 'grep -q "FAIL\|ok " "$1" && ! grep -qi "docker is not running on this mac\|open -a docker\|tools: docker" "$1"' sh "$tmp/nodocker.log"
+pfx "$PF" --list > "$tmp/signvm.log" 2>&1 || true
+expect_pass "preflight: sign-macos needs the VM, and no step needs a docker tool" sh -c 'grep -qE "^sign-macos +(.* )?vm( |\$)" "$1" && ! grep -qw docker "$1"' sh "$tmp/signvm.log"
 pf_class "the VM stopped" "limactl start fil" FAKE_VM_STATUS=Stopped
 pf_class "the VM without the docker group" "catches: VM docker group" FAKE_VM_DOCKER_DOWN=1
 pf_class "the VM under qemu, though uname -m says x86_64" "no enabled Rosetta binfmt registration" FAKE_BINFMT="rosetta= qemu=enabled"

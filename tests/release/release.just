@@ -143,7 +143,7 @@ release-verify version *args:
 # Everything a release needs, checked before anything is done (docs/m4/release.md section 9.4):
 # the tools, disk, a clean HEAD at GitHub's main, the version and changelog, the lockfiles, GitHub's
 # main (the release commit on it), gh and ssh as the owner, commit signing, the crates-io
-# environment, the tag ruleset, the version still free, Docker, the VM (Rosetta), the release and package keys (present, not unlocked)
+# environment, the tag ruleset, the version still free, the VM and its Docker (Rosetta; the Mac needs no Docker), the release and package keys (present, not unlocked)
 # and the Developer ID. Read-only; each failure says what it catches and what to do.
 # `--from STEP` checks only what STEP and later steps need; `--list` shows the map.
 [positional-arguments]
@@ -195,7 +195,7 @@ release-sign-packages version *args:
 # fil's own signed apt and dnf repositories (docs/m4/packaging.md section 7), from the published
 # release's verified packages in target/release-verify/VERSION/files: the trees, their indexes signed
 # with the package key on the owner's machine (unlock it first: release-keys unlock --need gpg), each
-# signature checked, and an install test in the pinned Debian and Fedora images (Docker). The result
+# signature checked, and an install test in the pinned Debian and Fedora images (in the VM's Docker). The result
 # is target/release-verify/VERSION/repos/{apt,rpm}, for the site to serve at /apt and /rpm. Publishes
 # nothing; a separate command after `release`, run again whenever the site needs the trees.
 [positional-arguments]
@@ -206,7 +206,7 @@ release-repos version *args:
 # The owner signs the macOS binary with the Developer ID and notarizes it, on their own Mac (never
 # CI; N4): verifies the draft, signs, requires the stripped result to equal CI's, notarizes, and only
 # after Apple accepts rebuilds the macOS archive and SHA256SUMS, signs SHA256SUMS with the release
-# key and uploads the three files to the DRAFT (docs/m4/release.md section 10.3). Needs Docker, gh
+# key and uploads the three files to the DRAFT (docs/m4/release.md section 10.3). Needs the VM, gh
 # and the `fil-notary` notarytool profile. Run it after `tests/release/just.sh release-verify VERSION --pre-sign`.
 release-sign-macos version *args:
     tests/release/entry-check.sh release-sign-macos

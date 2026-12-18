@@ -4,6 +4,10 @@ All notable changes to fil. The format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Security
+
+- The release audit for 1.1.0 is published: [`docs/audits/2026-12-17-release-1.1.0.md`](https://github.com/anthonytw/fil/blob/main/docs/audits/2026-12-17-release-1.1.0.md). No finding above Low and no advisory; the fixes are in 1.1.0.
+
 ## [1.1.0] - 2026-12-17
 
 A 1.x release: it talks to fil 1.0 in either direction, so you can upgrade either end first.

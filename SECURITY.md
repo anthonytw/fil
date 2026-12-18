@@ -51,6 +51,7 @@ A CVE is requested (through GitHub) for every published advisory rated High or C
 | Audit | Date | Version | Report |
 | --- | --- | --- | --- |
 | Full (the baseline) | 2026-11-15 | 1.0.0 | [`docs/audits/2026-11-15-full-1.0.0.md`](docs/audits/2026-11-15-full-1.0.0.md) |
+| Release | 2026-12-17 | 1.1.0 | [`docs/audits/2026-12-17-release-1.1.0.md`](docs/audits/2026-12-17-release-1.1.0.md) |
 
 ## Verifying releases
 

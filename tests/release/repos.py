@@ -384,7 +384,7 @@ def main() -> None:
     ap.add_argument("--files", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--base-url", default="https://fil.anthonywertz.com")
+    ap.add_argument("--base-url", default="https://fil.tonno.org")
     ap.add_argument("--epoch", type=int, default=int(time.time()))
     a = ap.parse_args()
     if not a.base_url.startswith("https://"):

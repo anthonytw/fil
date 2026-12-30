@@ -50,22 +50,22 @@ Debian and Ubuntu:
 
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://fil.anthonywertz.com/apt/fil-package-key.asc | sudo tee /etc/apt/keyrings/fil.asc > /dev/null
+curl -fsSL https://fil.tonno.org/apt/fil-package-key.asc | sudo tee /etc/apt/keyrings/fil.asc > /dev/null
 gpg --show-keys /etc/apt/keyrings/fil.asc        # 9EF0 B189 34B7 0552 0F88  80A5 81C0 98D1 5D1A EC26
-echo "deb [signed-by=/etc/apt/keyrings/fil.asc] https://fil.anthonywertz.com/apt stable main" | sudo tee /etc/apt/sources.list.d/fil.list
+echo "deb [signed-by=/etc/apt/keyrings/fil.asc] https://fil.tonno.org/apt stable main" | sudo tee /etc/apt/sources.list.d/fil.list
 sudo apt update && sudo apt install fil
 ```
 
 Fedora, RHEL and others with dnf:
 
 ```sh
-sudo curl -fsSL -o /etc/yum.repos.d/fil.repo https://fil.anthonywertz.com/rpm/fil.repo
+sudo curl -fsSL -o /etc/yum.repos.d/fil.repo https://fil.tonno.org/rpm/fil.repo
 sudo dnf install fil      # dnf shows the key's fingerprint and asks before it imports it
 ```
 
 The repository's index (`InRelease` for apt, `repomd.xml.asc` for dnf) is signed, and it lists each package by its SHA-256, so apt and dnf refuse a package or an index that was changed; dnf also checks each rpm's own signature. Each repository holds the latest release only. Their indexes carry no expiry date, so a mirror or a compromised site could go on serving an older signed release and apt and dnf would not notice; compare the version they install (`apt policy fil`, `dnf info fil`) with the [releases page](https://github.com/anthonytw/fil/releases).
 
-The package signing key expires on 2028-11-08 and will be extended before then. apt keeps the copy you downloaded, so after an extension run the `curl … /etc/apt/keyrings/fil.asc` line above again (the fingerprint stays the same); if dnf then reports an expired key, import the extended one with `sudo rpm --import https://fil.anthonywertz.com/rpm/fil-package-key.asc`.
+The package signing key expires on 2028-11-08 and will be extended before then. apt keeps the copy you downloaded, so after an extension run the `curl … /etc/apt/keyrings/fil.asc` line above again (the fingerprint stays the same); if dnf then reports an expired key, import the extended one with `sudo rpm --import https://fil.tonno.org/rpm/fil-package-key.asc`.
 
 ### Checking a download
 

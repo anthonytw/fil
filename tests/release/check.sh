@@ -219,7 +219,7 @@ fixtures=
 fixtures6=
 # What is not a fixture even when it looks like a host name: the project's own public identity, file
 # names and sysctl or reverse-DNS names that tests mention.
-host_ok='^(fil\.anthonywertz\.com|anthonytw\.github\.io|github\.com|(com|net)\.(apple|openssh|inet|ipv4)\..*|host\.macremote\.direct)$'
+host_ok='^(fil\.tonno\.org|anthonytw\.github\.io|github\.com|(com|net)\.(apple|openssh|inet|ipv4)\..*|host\.macremote\.direct)$'
 if [ -n "$fixture_dirs" ]; then
   # shellcheck disable=SC2086
   fixtures=$(

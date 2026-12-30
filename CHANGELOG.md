@@ -4,12 +4,17 @@ All notable changes to fil. The format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-30
+
+A maintenance release: the wire is unchanged, so it talks to every fil 1.x and you can upgrade either end first.
+
 ### Changed
 
 - The project site, with fil's apt and dnf repositories, is now at `https://fil.tonno.org`; the old address redirects there. An existing apt or dnf setup keeps working; the install guide has the new address.
 
 ### Security
 
+- `serde_json` is 1.0.157, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. fil only writes JSON (`fil ports --json`) and never parses it from outside, so 1.1.0 was not exposed to them.
 - The release audit for 1.1.0 is published: [`docs/audits/2026-12-17-release-1.1.0.md`](https://github.com/anthonytw/fil/blob/main/docs/audits/2026-12-17-release-1.1.0.md). No finding above Low and no advisory; the fixes are in 1.1.0.
 
 ## [1.1.0] - 2026-12-17
@@ -133,7 +138,8 @@ The first release: an ssh/et drop-in. It has no predictive echo and no `predict`
 
 Before 0.1.0 fil was developed in milestones M0 to M4, and that history is archived (the repository starts again from one initial commit). M0 proved the risky parts (terminal restore fidelity, the emulator and the transports), M1 built the client, the daemon and both transports, M2 the port forwards, `fil ports` and the agent relay, and M3 the predictive echo that is held for 0.2.0. M4 prepared the release: installing over ssh, configuration, this documentation, packaging and the license. The pull request numbers in the repository's documents and comments refer to that history.
 
-[Unreleased]: https://github.com/anthonytw/fil/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/anthonytw/fil/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/anthonytw/fil/releases/tag/v1.1.1
 [1.1.0]: https://github.com/anthonytw/fil/releases/tag/v1.1.0
 [1.0.0]: https://github.com/anthonytw/fil/releases/tag/v1.0.0
 [0.3.0]: https://github.com/anthonytw/fil/releases/tag/v0.3.0

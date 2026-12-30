@@ -415,9 +415,17 @@ apple_unlock() {
 }
 apple_status() {
   if ! apple_platform; then echo "apple  n/a        not macOS"; return 1; fi
-  if apple_identity; then echo "apple  ready      \"$identity\" is in the keychain"; return 0; fi
-  echo "apple  missing    no valid codesigning identity \"$identity\""
-  return 1
+  if ! apple_identity; then
+    echo "apple  missing    no valid codesigning identity \"$identity\""
+    return 1
+  fi
+  # The notary profile too: it can go from the keychain mid-release (1.1.0 lost it between the
+  # preflight and sign-macos), and without it sign-macos signs and then fails at the submission.
+  if ! "${notarytool[@]}" history --keychain-profile "$profile" > /dev/null 2>&1; then
+    echo "apple  missing    notarytool profile '$profile' does not work (xcrun notarytool store-credentials $profile)"
+    return 1
+  fi
+  echo "apple  ready      \"$identity\" is in the keychain, profile '$profile' works"
 }
 
 # ---- the command

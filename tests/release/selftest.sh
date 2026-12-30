@@ -2425,6 +2425,8 @@ expect_pass "release-keys apple: identity, notary profile and a test codesign" r
 expect_pass "release-keys apple: ...the profile was checked" grep -q '^notarytool history --keychain-profile fil-notary$' "$rk/apple.log"
 expect_pass "release-keys apple: ...the test codesign is hardened and timestamped, of a scratch copy" sh -c 'grep "^codesign --force --sign" "$1" | grep -- "--timestamp --options runtime" | grep -q "/fil-keycheck$"' sh "$rk/apple.log"
 expect_pass "release-keys apple: status" rka -- status --need apple
+expect_fail "release-keys apple: status with a notary profile that fails is not ready" rka RK_NOTARY_FAIL=1 -- status --need apple
+expect_pass "release-keys apple: ...saying which" grep -q "notarytool profile 'fil-notary' does not work" "$rk/last.log"
 expect_fail "release-keys apple: a missing identity is refused" rka RK_NO_ID=1 -- unlock --need apple
 expect_fail "release-keys apple: a notary profile that fails is refused" rka RK_NOTARY_FAIL=1 -- unlock --need apple
 expect_pass "release-keys apple: ...saying which" grep -q "profile 'fil-notary' does not work" "$rk/last.log"

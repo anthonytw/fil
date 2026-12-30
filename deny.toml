@@ -36,11 +36,7 @@ yanked = "deny"
 #   ignore = [{ id = "RUSTSEC-YYYY-NNNN", reason = "why it does not apply, and what removes the entry" }]
 # The weekly OSV scan (audit.yml) reads the same ids from osv-scanner.toml, at the root and in
 # tests/terminals/exporter: remove them together.
-ignore = [
-    { id = "RUSTSEC-2026-0649", reason = "serde_json RawValue deserialization: fil only serializes JSON (fil ports --json); remove when serde_json is 1.0.157, which passes dep-age on 2026-12-21" },
-    { id = "RUSTSEC-2026-0650", reason = "serde_json stack overflow parsing untrusted input: fil parses no untrusted JSON (only the drop-in example reads its own output); remove when serde_json is 1.0.157, which passes dep-age on 2026-12-21" },
-    { id = "RUSTSEC-2026-0659", reason = "serde_json bool map-key deserialization: fil only serializes JSON; remove when serde_json is 1.0.157, which passes dep-age on 2026-12-21" },
-]
+ignore = []
 
 [bans]
 multiple-versions = "allow"

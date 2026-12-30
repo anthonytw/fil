@@ -14,7 +14,7 @@ A maintenance release: the wire is unchanged, so it talks to every fil 1.x and y
 
 ### Security
 
-- `serde_json` is 1.0.157, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. fil only writes JSON (`fil ports --json`) and never parses it from outside, so 1.1.0 was not exposed to them.
+- `serde_json` is 1.0.157, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. They need JSON from outside, and fil parses none (its log formatter reads back only the fields it has just written, under names fixed in the source), so 1.1.0 was not exposed to them.
 - The release audit for 1.1.0 is published: [`docs/audits/2026-12-17-release-1.1.0.md`](https://github.com/anthonytw/fil/blob/main/docs/audits/2026-12-17-release-1.1.0.md). No finding above Low and no advisory; the fixes are in 1.1.0.
 
 ## [1.1.0] - 2026-12-17

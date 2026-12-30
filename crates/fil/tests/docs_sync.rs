@@ -417,7 +417,7 @@ const DOC_HOSTS: [&str; 4] = ["devbox", "name", "host", "HOST"];
 /// cites).
 const NOT_HOSTS: [&str; 5] = [
     "crates.io",
-    "fil.anthonywertz.com",
+    "fil.tonno.org",
     "github.com",
     "keepachangelog.com",
     "semver.org",

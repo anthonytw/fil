@@ -841,7 +841,7 @@ expect_pass "loopback, a longer address and a different name are not the fixture
 new_case 0.9.0
 mkdir -p "$tree/crates/x/tests"
 printf 'let a = "user@build5.corp.acme.io:22"; let b = "ssh://build6.corp.acme.io/x"; let c = ["8080:fd00::6"];\n' > "$tree/crates/x/tests/fixture.rs"
-printf 'host = "ci.lab.acme.net"\nnas = "nas.home.arpa"\nweb = "build.corp.acme.io"\nula = "fd00::1"\nfull = "fe80:0:0:0:1:2:3:4"\nok1 = "fil.anthonywertz.com"\nok2 = "2001:db8::1"\nok3 = "::1"\nok4 = "10:30:45"\nok5 = "38:2::10:200:30"\n' > "$tree/crates/x/tests/fixture.toml"
+printf 'host = "ci.lab.acme.net"\nnas = "nas.home.arpa"\nweb = "build.corp.acme.io"\nula = "fd00::1"\nfull = "fe80:0:0:0:1:2:3:4"\nok1 = "fil.tonno.org"\nok2 = "2001:db8::1"\nok3 = "::1"\nok4 = "10:30:45"\nok5 = "38:2::10:200:30"\n' > "$tree/crates/x/tests/fixture.toml"
 expect_pass "multi-label and IPv6 fixtures that are not in the binaries pass" check --dry-run --no-tree "$rel"
 for leak in build5.corp.acme.io build6.corp.acme.io fd00::6 ci.lab.acme.net nas.home.arpa build.corp.acme.io fd00::1 fe80:0:0:0:1:2:3:4; do
   stage_release
@@ -851,7 +851,7 @@ for leak in build5.corp.acme.io build6.corp.acme.io fd00::6 ci.lab.acme.net nas.
   grep -qF "$leak" "$tmp/out.log" && pass "...and the failure names it" || flunk "...and the failure names it"
 done
 stage_release
-echo '# fil.anthonywertz.com 2001:db8::1 ::1 10:30:45 fd00::2 ci.lab.acme.org' >> "$stage/fil-0.9.0-universal-apple-darwin/bin/fil"
+echo '# fil.tonno.org 2001:db8::1 ::1 10:30:45 fd00::2 ci.lab.acme.org' >> "$stage/fil-0.9.0-universal-apple-darwin/bin/fil"
 pack_release
 expect_pass "the project's own name, documentation and loopback addresses, and other names are not the fixtures" check --dry-run --no-tree "$rel"
 mutated "bin/fil is missing" "rm fil-0.9.0-aarch64-linux-musl/bin/fil"
@@ -2121,7 +2121,7 @@ else
   expect_pass "repos: ...InRelease verifies with the public key alone" rpv "$o/apt/dists/stable/InRelease"
   expect_pass "repos: ...Release.gpg verifies" rpv "$o/apt/dists/stable/Release.gpg" "$o/apt/dists/stable/Release"
   expect_pass "repos: ...repomd.xml.asc verifies" rpv "$o/rpm/repodata/repomd.xml.asc" "$o/rpm/repodata/repomd.xml"
-  expect_pass "repos: ...fil.repo points at the site with both checks on" sh -c 'grep -qx "baseurl=https://fil.anthonywertz.com/rpm" "$1" && grep -qx gpgcheck=1 "$1" && grep -qx repo_gpgcheck=1 "$1"' sh "$o/rpm/fil.repo"
+  expect_pass "repos: ...fil.repo points at the site with both checks on" sh -c 'grep -qx "baseurl=https://fil.tonno.org/rpm" "$1" && grep -qx gpgcheck=1 "$1" && grep -qx repo_gpgcheck=1 "$1"' sh "$o/rpm/fil.repo"
   # every index binds the next by SHA-256, down to each package
   expect_pass "repos: ...every digest in Release, Packages, repomd.xml and primary is right" python3 -I - "$o" << 'EOF2'
 import gzip, hashlib, os, re, sys

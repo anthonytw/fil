@@ -10,7 +10,7 @@
 #           the signed release that `tests/release/just.sh release-verify VERSION` verified in full
 #           (WORK/verified: the signature included, the SHA256SUMS that is there now)
 #   --out   where the trees go (default WORK/repos): OUT/apt and OUT/rpm, replaced on each run
-#   --base-url  the site's address, written into rpm/fil.repo (default https://fil.anthonywertz.com:
+#   --base-url  the site's address, written into rpm/fil.repo (default https://fil.tonno.org:
 #           the trees are served at BASE/apt and BASE/rpm)
 #   --arch  the install test's architecture (default this machine's; the other needs emulation)
 #   --no-install-test  skip the install test (it needs Docker: on a Mac, the Linux VM's)
@@ -41,7 +41,7 @@ if [ "${FIL_RELEASE_SELFTEST:-}" != 1 ]; then
 fi
 test_override_notes
 
-version='' work='' out='' base_url=https://fil.anthonywertz.com arch='' itest=1
+version='' work='' out='' base_url=https://fil.tonno.org arch='' itest=1
 while [ $# -gt 0 ]; do
   case $1 in
     --work) work=$2; shift 2 ;;

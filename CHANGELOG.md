@@ -4,6 +4,10 @@ All notable changes to fil. The format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Changed
+
+- The project site, with fil's apt and dnf repositories, is now at `https://fil.tonno.org`; the old address redirects there. An existing apt or dnf setup keeps working; the install guide has the new address.
+
 ### Security
 
 - The release audit for 1.1.0 is published: [`docs/audits/2026-12-17-release-1.1.0.md`](https://github.com/anthonytw/fil/blob/main/docs/audits/2026-12-17-release-1.1.0.md). No finding above Low and no advisory; the fixes are in 1.1.0.

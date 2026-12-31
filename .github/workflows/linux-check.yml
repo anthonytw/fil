@@ -209,8 +209,8 @@ jobs:
   compat:
     # Old against new within 1.x (docs/v1/wire.md; suites extended and all): every released 1.x tag
     # in tests/compat/tags.txt is built and run against HEAD with the drop-in quick set, its client
-    # against HEAD's daemon and HEAD's client against its daemon. While the list is empty (until
-    # v1.0.0) the script says so and passes; crates/fil-proto/tests/compat.rs stands in.
+    # against HEAD's daemon and HEAD's client against its daemon. With no tag listed
+    # the script says so and passes; crates/fil-proto/tests/compat.rs stands in.
     if: contains(fromJSON('["extended","all"]'), (inputs.suite || (github.event_name == 'push' && 'extended' || 'check')))
     runs-on: ubuntu-24.04
     # Per tag: two ci-profile builds and two quick sets (an estimate: 8 min each).

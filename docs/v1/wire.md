@@ -85,8 +85,8 @@ This note is the contract. `DESIGN.md` §8.5 ("Versioning") points here and foll
 16. **Old-against-new CI.** A `compat` job runs in `linux-check`'s `extended` and `all` suites,
     with a bounded set of tags: `v1.0.0`, plus the newest patch of each of the two newest
     minors listed in `tests/compat/tags.txt`, so at most three tags. Each one is built
-    `--locked` and run with the drop-in quick set in both directions. The list is empty until
-    1.0 is tagged, and while it is empty the job reports that it skipped.
+    `--locked` and run with the drop-in quick set in both directions. Each
+    1.x release is added to the list once it is tagged.
 17. **Install GC under one 1.x wire (information).** `release.md` §6.3 rule 2.2 keeps every
     installed copy of a wire while any daemon of that wire runs. Under D2's keying, "a wire" is
     one revision, and many 1.x releases share a revision. A host with long-lived sessions
@@ -376,7 +376,7 @@ log records only the type number, never the contents (§11.1).
   - it checks the tag-anchored baseline;
   - it builds the bounded set of tags `--locked`, and runs `dropin --local --set quick` twice
     per tag: the old `fil` with the new daemon, then the new `fil` with the old daemon;
-  - with no tags (now), it prints why it skipped and passes, and the fake-future-peer tests
+  - with no tag listed, it prints why it skipped and passes, and the fake-future-peer tests
     above stand in;
   - `--local` drives `fil-daemon-dev` as both relay and daemon. A relay of one build in front
     of a daemon of another (the real `remote = "plain"` case) is left to D2's routing tests.

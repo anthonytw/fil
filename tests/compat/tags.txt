@@ -4,4 +4,8 @@
 # job's time stays bounded). One tag per line, `vMAJOR.MINOR.PATCH`, optionally followed by extra
 # `dropin` arguments for that tag only (`--skip NAME,..` for a scenario added after it, never to
 # hide a failure). Add each 1.x release when it is tagged.
-# Empty until v1.0.0: the job then skips, and crates/fil-proto/tests/compat.rs stands in.
+# With no tag listed the job skips and passes; crates/fil-proto/tests/compat.rs (a simulated later
+# 1.x peer) runs either way.
+v1.0.0
+v1.1.0
+v1.1.1

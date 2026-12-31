@@ -376,7 +376,7 @@ log records only the type number, never the contents (§11.1).
   - it checks the tag-anchored baseline;
   - it builds the bounded set of tags `--locked`, and runs `dropin --local --set quick` twice
     per tag: the old `fil` with the new daemon, then the new `fil` with the old daemon;
-  - with no tags (now), it prints why it skipped and passes, and the fake-future-peer tests
+  - with no tag listed, it prints why it skipped and passes, and the fake-future-peer tests
     above stand in;
   - `--local` drives `fil-daemon-dev` as both relay and daemon. A relay of one build in front
     of a daemon of another (the real `remote = "plain"` case) is left to D2's routing tests.
